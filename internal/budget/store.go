@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"simpleAI/internal/categories"
+	"simpleAI/internal/constants"
 )
 
 // Store предоставляет CRUD-операции для бюджетных данных.
@@ -374,9 +375,15 @@ func (s *Store) ListGoals(ctx context.Context) ([]Goal, error) {
 
 // --- Долги ---
 
+// ErrInvalidInterestRate — ставка долга вне диапазона 0..1 (AC-H1, invalid_rate).
+var ErrInvalidInterestRate = errors.New("interest rate must be between 0 and 1")
+
 // AddDebt создаёт запись о долге. Currency по умолчанию "RUB" (как у основного cashflow),
 // если не задана явно — существующие вызовы без этого поля продолжают работать (AC-A2).
 func (s *Store) AddDebt(ctx context.Context, d Debt) error {
+	if d.InterestRate != nil && (*d.InterestRate < 0 || *d.InterestRate > 1) {
+		return ErrInvalidInterestRate
+	}
 	if d.ID == uuid.Nil {
 		d.ID = uuid.New()
 	}
@@ -395,15 +402,18 @@ func (s *Store) AddDebt(ctx context.Context, d Debt) error {
 }
 
 // UpdateDebtPlan фиксирует план по долгу (action debt_fix_plan, FR5). Last-write-wins (AC-E3).
-func (s *Store) UpdateDebtPlan(ctx context.Context, id uuid.UUID, monthly float64, targetPayoffDate time.Time) error {
+// startBalance и now (= plan_fixed_at) — база для debt_progress: expected-balance считается
+// от них, а не от updated_at, который трогает и pay_debt (simpleAI-170 Phase 4).
+func (s *Store) UpdateDebtPlan(ctx context.Context, id uuid.UUID, monthly float64, targetPayoffDate time.Time, startBalance float64, now time.Time) error {
 	if monthly <= 0 {
 		return fmt.Errorf("planned monthly payment must be positive")
 	}
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE budget_debt
-		SET planned_monthly = $2, target_payoff_date = $3, updated_at = $4
+		SET planned_monthly = $2, target_payoff_date = $3, updated_at = $4,
+		    plan_fixed_at = $4, plan_start_balance = $5
 		WHERE id = $1
-	`, id, monthly, targetPayoffDate, time.Now().UTC())
+	`, id, monthly, targetPayoffDate, now, startBalance)
 	if err != nil {
 		return fmt.Errorf("update debt plan: %w", err)
 	}
@@ -416,7 +426,7 @@ func (s *Store) UpdateDebtPlan(ctx context.Context, id uuid.UUID, monthly float6
 // UpdateDebtRate задаёт/меняет месячную ставку долга (0..1).
 func (s *Store) UpdateDebtRate(ctx context.Context, id uuid.UUID, rate float64) error {
 	if rate < 0 || rate > 1 {
-		return fmt.Errorf("interest rate must be between 0 and 1")
+		return ErrInvalidInterestRate
 	}
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE budget_debt
@@ -454,7 +464,8 @@ func (s *Store) PayDebt(ctx context.Context, id uuid.UUID, amount float64) error
 func (s *Store) ListDebts(ctx context.Context) ([]Debt, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, name, total_amount, paid_amount, monthly_payment, direction, counterparty, status, due_date,
-		       interest_rate, planned_monthly, target_payoff_date, currency, created_at, updated_at
+		       interest_rate, planned_monthly, target_payoff_date, currency, plan_fixed_at, plan_start_balance,
+		       created_at, updated_at
 		FROM budget_debt
 		ORDER BY status, created_at DESC
 	`)
@@ -467,7 +478,8 @@ func (s *Store) ListDebts(ctx context.Context) ([]Debt, error) {
 	for rows.Next() {
 		var d Debt
 		if err := rows.Scan(&d.ID, &d.Name, &d.TotalAmount, &d.PaidAmount, &d.MonthlyPayment, &d.Direction, &d.Counterparty, &d.Status, &d.DueDate,
-			&d.InterestRate, &d.PlannedMonthly, &d.TargetPayoffDate, &d.Currency, &d.CreatedAt, &d.UpdatedAt); err != nil {
+			&d.InterestRate, &d.PlannedMonthly, &d.TargetPayoffDate, &d.Currency, &d.PlanFixedAt, &d.PlanStartBalance,
+			&d.CreatedAt, &d.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("scan debt: %w", err)
 		}
 		out = append(out, d)
@@ -890,6 +902,81 @@ func (s *Store) GetForecastData(ctx context.Context, months int, rates map[strin
 		return nil, err
 	}
 	return AggregateForecast(rows, rates), nil
+}
+
+// EstimateMonthlyIncomeExpense возвращает усреднённый по месяцам доход и расход в рублях
+// за последние lookbackMonths ЗАВЕРШЁННЫХ месяцев (lookbackMonths<=0 — вся история).
+// Текущий (неполный) месяц всегда исключён — та же причина, что у GetMonthlyIncomeAvg:
+// неполный месяц занижает среднее. Расходы с категорией constants.BudgetDebtPaymentCategory
+// исключаются (FR7.1): они уже учтены отдельно через Σ min_payments в FreeCashflowThisMonth,
+// иначе платёж по долгу задвоился бы.
+// rates — map[currency]rate_to_RUB; строки с валютой без курса пропускаются.
+// Нет данных — 0, 0, false, nil (не ошибка).
+// hasData сообщает, были ли вообще транзакции в окне — отличает "доход 0" от "данных нет"
+// (AC-D8, no_cashflow_data).
+func (s *Store) EstimateMonthlyIncomeExpense(ctx context.Context, lookbackMonths int, rates map[string]float64) (income, expense float64, hasData bool, err error) {
+	args := []any{constants.BudgetDebtPaymentCategory}
+	fromClause := "AND t.transaction_date < date_trunc('month', NOW())"
+	if lookbackMonths > 0 {
+		fromClause += " AND t.transaction_date >= date_trunc('month', NOW()) - ($2 * INTERVAL '1 month')"
+		args = append(args, lookbackMonths)
+	}
+
+	query := fmt.Sprintf(`
+		SELECT t.type, t.currency, date_trunc('month', t.transaction_date) AS month, SUM(t.amount) AS total
+		FROM budget_transaction t
+		LEFT JOIN budget_category c ON c.id = t.category_id
+		WHERE COALESCE(c.name, '') != $1
+		%s
+		GROUP BY t.type, t.currency, month
+	`, fromClause)
+
+	rows, err := s.pool.Query(ctx, query, args...)
+	if err != nil {
+		return 0, 0, false, fmt.Errorf("estimate monthly income/expense: %w", err)
+	}
+	defer rows.Close()
+
+	incomeByMonth := map[time.Time]float64{}
+	expenseByMonth := map[time.Time]float64{}
+	for rows.Next() {
+		var typ, currency string
+		var month time.Time
+		var total float64
+		if err := rows.Scan(&typ, &currency, &month, &total); err != nil {
+			return 0, 0, false, fmt.Errorf("estimate monthly income/expense scan: %w", err)
+		}
+		rubRate, ok := rates[currency]
+		if !ok || rubRate == 0 {
+			continue
+		}
+		rub := total * rubRate
+		switch typ {
+		case "income":
+			incomeByMonth[month] += rub
+		case "expense":
+			expenseByMonth[month] += rub
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, 0, false, fmt.Errorf("estimate monthly income/expense rows: %w", err)
+	}
+
+	income = avgByMonth(incomeByMonth)
+	expense = avgByMonth(expenseByMonth)
+	hasData = len(incomeByMonth) > 0 || len(expenseByMonth) > 0
+	return income, expense, hasData, nil
+}
+
+func avgByMonth(byMonth map[time.Time]float64) float64 {
+	if len(byMonth) == 0 {
+		return 0
+	}
+	var sum float64
+	for _, v := range byMonth {
+		sum += v
+	}
+	return sum / float64(len(byMonth))
 }
 
 // GetMonthlyIncomeAvg возвращает среднемесячный доход в THB по завершённым прошлым месяцам.

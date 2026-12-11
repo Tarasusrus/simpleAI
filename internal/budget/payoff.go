@@ -304,3 +304,24 @@ func DefaultMinPayment(d Debt) float64 {
 	}
 	return minPay
 }
+
+// ExpectedBalanceAfterMonths считает "чисто от плана" остаток долга через months полных
+// месяцев после фиксации плана (debt_progress, AC-F1..F3): без истории фактических
+// платежей, только startBalance + monthlyRate + payment (та же flat-модель, что в
+// PlanSingleDebt). Отрицательное months трактуется как 0. Закрытый план даёт 0.
+func ExpectedBalanceAfterMonths(startBalance, monthlyRate, payment float64, months int) float64 {
+	if startBalance <= 0 || months <= 0 {
+		if startBalance < 0 {
+			return 0
+		}
+		return startBalance
+	}
+	remaining := startBalance
+	for i := 0; i < months; i++ {
+		remaining = remaining*(1+monthlyRate) - payment
+		if remaining <= 0 {
+			return 0
+		}
+	}
+	return remaining
+}

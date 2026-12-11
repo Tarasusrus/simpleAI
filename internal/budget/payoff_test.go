@@ -242,3 +242,29 @@ func TestDefaultMinPayment(t *testing.T) {
 		})
 	}
 }
+
+// ExpectedBalanceAfterMonths — "чисто от плана" остаток для debt_progress (AC-F1..F3):
+// та же flat-модель, что в PlanSingleDebt, но без учёта фактических платежей.
+func TestExpectedBalanceAfterMonths(t *testing.T) {
+	cases := []struct {
+		name                        string
+		startBalance, rate, payment float64
+		months                      int
+		want                        float64
+	}{
+		{"zero months: unchanged", 100000, 0.02, 10000, 0, 100000},
+		{"matches PlanSingleDebt at closing month", 100000, 0.02, 10000, 12, 0},
+		{"halfway, zero rate", 60000, 0, 10000, 3, 30000},
+		{"negative months clamp to 0 elapsed", 100000, 0.02, 10000, -1, 100000},
+		{"already closed debt stays 0", 0, 0.02, 10000, 5, 0},
+		{"overshoots closing month: clamps to 0, not negative", 100000, 0.02, 10000, 20, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ExpectedBalanceAfterMonths(tc.startBalance, tc.rate, tc.payment, tc.months)
+			if !almostEqual(got, tc.want, 0.01) {
+				t.Errorf("ExpectedBalanceAfterMonths() = %.2f, want %.2f", got, tc.want)
+			}
+		})
+	}
+}

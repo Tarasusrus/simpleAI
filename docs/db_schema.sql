@@ -115,6 +115,10 @@ CREATE TABLE budget_debt (
     planned_monthly NUMERIC(12, 2) CHECK (planned_monthly IS NULL OR planned_monthly > 0),
     target_payoff_date DATE,
     currency TEXT NOT NULL DEFAULT 'RUB',
+    -- debt-payoff-planner Phase 4 (00035): база для debt_progress — когда debt_fix_plan
+    -- зафиксировал план и остаток долга на тот момент (не трогается pay_debt)
+    plan_fixed_at TIMESTAMPTZ,
+    plan_start_balance NUMERIC(14, 2) CHECK (plan_start_balance IS NULL OR plan_start_balance >= 0),
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now()
 );

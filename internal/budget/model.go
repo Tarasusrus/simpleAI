@@ -128,6 +128,8 @@ type Debt struct {
 	PlannedMonthly   *float64   // зафиксированный через debt_fix_plan платёж — не путать с MonthlyPayment
 	TargetPayoffDate *time.Time // дата закрытия по зафиксированному плану
 	Currency         string     // валюта долга
+	PlanFixedAt      *time.Time // когда debt_fix_plan последний раз зафиксировал план (не трогается pay_debt)
+	PlanStartBalance *float64   // остаток долга на момент фиксации плана — база для debt_progress
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
 }

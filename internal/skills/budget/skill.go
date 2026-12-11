@@ -173,6 +173,9 @@ func (s *BudgetSkill) Manifest() plugin.Manifest {
 			"It is NOT a transaction and NOT a limit: the number is rubles per one baht, not money spent or planned. " +
 			"action='clear_rate' returns to the automatic rate ('курс авто', 'верни автоматический курс', 'бери курс сам'). " +
 			"action='rate_status' answers 'какой сейчас курс', 'по какому курсу считаешь'. " +
+			"action='debt_plan' COMPUTES a payoff plan/scenarios for a debt — 'покажи план по долгу', 'сколько платить чтобы закрыть долг быстрее', 'план по всем долгам'. Pass name=<долг> for one debt (shows min/max payment scenarios); omit name for a portfolio plan across all debts (shows avalanche AND snowball). Read-only, does not change the debt row. Разграничение с debt_status: debt_status показывает ТЕКУЩЕЕ состояние (сколько уже выплачено), debt_plan — план/прогноз на будущее. " +
+			"action='debt_fix_plan' FIXES a chosen monthly payment as the official plan for a debt ('зафиксируй план <сумма> на <долг>', 'буду платить <сумма> по <долг>') — pass name=<долг>, monthly=<сумма>. Overwrites any previous plan for that debt. " +
+			"action='debt_progress' compares actual debt payoff against the fixed plan ('опережаю ли я план по долгам', 'как у меня дела с долгом <имя>') — pass name=<долг> for one, omit for all debts with a fixed plan. " +
 			"Use budget.summary for plain numerical totals only.",
 		Version: "1.0.0",
 		InputSchema: &plugin.Schema{
@@ -183,7 +186,7 @@ func (s *BudgetSkill) Manifest() plugin.Manifest {
 				"properties": map[string]any{
 					"action": map[string]any{
 						"type":        "string",
-						"description": "Action to perform: add_expense, add_income, summary, list_transactions, edit_transaction, add_goal, update_goal, goal_status, add_debt, pay_debt, debt_status, set_reminder, get_reminder, add_recurring, list_recurring, disable_recurring, forecast, add_planned_expense, set_share_limit, clear_share_limit, set_rate, clear_rate, rate_status",
+						"description": "Action to perform: add_expense, add_income, summary, list_transactions, edit_transaction, add_goal, update_goal, goal_status, add_debt, pay_debt, debt_status, debt_plan, debt_fix_plan, debt_progress, set_reminder, get_reminder, add_recurring, list_recurring, disable_recurring, forecast, add_planned_expense, set_share_limit, clear_share_limit, set_rate, clear_rate, rate_status",
 					},
 					"amount": map[string]any{
 						"type":        "number",
@@ -227,7 +230,19 @@ func (s *BudgetSkill) Manifest() plugin.Manifest {
 					},
 					"monthly": map[string]any{
 						"type":        "number",
-						"description": "Monthly payment amount for a debt",
+						"description": "Monthly payment amount for a debt (add_debt: initial fact payment; debt_fix_plan: the payment to fix as the plan)",
+					},
+					"interest_rate": map[string]any{
+						"type":        "number",
+						"description": "Monthly interest rate of a debt, 0..1 (e.g. 0.024 for 2.4%/month). Used in add_debt. Omit if unknown — treated as 0 in calculations.",
+					},
+					"min_payment": map[string]any{
+						"type":        "number",
+						"description": "Minimum monthly payment scenario for debt_plan (single debt_name). Omit to use the debt's default minimum (its interest accrual or a 5-year payoff).",
+					},
+					"max_payment": map[string]any{
+						"type":        "number",
+						"description": "Maximum monthly payment scenario for debt_plan, or the total free cashflow for a portfolio plan (no debt_name). Omit to auto-compute from income/expense forecast.",
 					},
 					"counterparty": map[string]any{
 						"type":        "string",
@@ -337,6 +352,10 @@ type budgetInput struct {
 	DayOfMonth       *int   `json:"day_of_month,omitempty"`
 	TransactionType  string `json:"transaction_type,omitempty"`
 	Months           int    `json:"months,omitempty"`
+	// InterestRate — месячная ставка долга (0..1), используется в add_debt/debt_plan/debt_fix_plan.
+	InterestRate *float64 `json:"interest_rate,omitempty"`
+	MinPayment   float64  `json:"min_payment,omitempty"`
+	MaxPayment   float64  `json:"max_payment,omitempty"`
 }
 
 // Run выполняет действие и возвращает текстовый ответ.
@@ -378,6 +397,12 @@ func (s *BudgetSkill) Run(ctx context.Context, input string) (string, error) {
 		return s.payDebt(ctx, req)
 	case "debt_status":
 		return s.debtStatus(ctx)
+	case "debt_plan":
+		return s.debtPlan(ctx, req)
+	case "debt_fix_plan":
+		return s.debtFixPlan(ctx, req)
+	case "debt_progress":
+		return s.debtProgress(ctx, req)
 	case "set_reminder":
 		return s.setReminder(ctx, req)
 	case "get_reminder":
