@@ -89,8 +89,8 @@ func TestDebtsSavings_FiltersInactive(t *testing.T) {
 	if debt == nil || debt.Name != "Активный" {
 		t.Fatalf("debt item = %+v", debt)
 	}
-	if debt.Amount != 24500 || debt.Total != 40000 || debt.PercentDone != 38 {
-		t.Errorf("debt amount/total/pct = %.0f/%d/%d, want 24500/40000/38", debt.Amount, debt.Total, debt.PercentDone)
+	if debt.Amount != 24500 || debt.Total != 40000 || debt.PercentDone != 39 {
+		t.Errorf("debt amount/total/pct = %.0f/%d/%d, want 24500/40000/39", debt.Amount, debt.Total, debt.PercentDone)
 	}
 	if goal == nil || goal.Name != "Подушка" || goal.PercentDone != 28 {
 		t.Fatalf("goal item = %+v", goal)
@@ -104,6 +104,19 @@ func TestDebtsSavings_StoreError_500(t *testing.T) {
 	rec := send(s, "GET", "/api/plan/debts-savings", "", goodToken)
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("%d, ждали 500", rec.Code)
+	}
+}
+
+// Переплата долга или перевыполнение цели не должны отдавать PercentDone > 100 —
+// DTO документирует поле как 0..100 (найдено слепым ревью диффа).
+func TestDebtGoalDTO_PercentClamped(t *testing.T) {
+	d := budget.Debt{TotalAmount: 10000, PaidAmount: 12000}
+	if got := debtItemDTO(d, time.Now()).PercentDone; got != 100 {
+		t.Errorf("overpaid debt PercentDone = %d, want 100", got)
+	}
+	g := budget.Goal{TargetAmount: 10000, CurrentAmount: 15000}
+	if got := goalItemDTO(g, time.Now()).PercentDone; got != 100 {
+		t.Errorf("over-funded goal PercentDone = %d, want 100", got)
 	}
 }
 

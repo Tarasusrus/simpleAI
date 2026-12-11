@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -93,11 +94,11 @@ func debtItemDTO(d budget.Debt, now time.Time) DebtSavingsItemDTO {
 	}
 	pct := 0
 	if d.TotalAmount > 0 {
-		pct = int(d.PaidAmount / d.TotalAmount * 100)
+		pct = clampPercent(d.PaidAmount / d.TotalAmount * 100)
 	}
 	return DebtSavingsItemDTO{
 		Kind: "debt", Icon: "💳", Name: d.Name, Currency: currency,
-		Amount: d.TotalAmount - d.PaidAmount, Total: int(d.TotalAmount),
+		Amount: d.TotalAmount - d.PaidAmount, Total: int(math.Round(d.TotalAmount)),
 		PercentDone: pct, Detail: debtDetailText(d, now),
 	}
 }
@@ -144,11 +145,11 @@ func debtDetailText(d budget.Debt, now time.Time) string {
 func goalItemDTO(g budget.Goal, now time.Time) DebtSavingsItemDTO {
 	pct := 0
 	if g.TargetAmount > 0 {
-		pct = int(g.CurrentAmount / g.TargetAmount * 100)
+		pct = clampPercent(g.CurrentAmount / g.TargetAmount * 100)
 	}
 	return DebtSavingsItemDTO{
 		Kind: "savings", Icon: "🎯", Name: g.Name, Currency: "RUB",
-		Amount: g.CurrentAmount, Total: int(g.TargetAmount),
+		Amount: g.CurrentAmount, Total: int(math.Round(g.TargetAmount)),
 		PercentDone: pct, Detail: goalDetailText(g, now),
 	}
 }
@@ -177,4 +178,11 @@ func ruMonthYear(t time.Time) string {
 
 func formatAmount(v float64) string {
 	return fmt.Sprintf("%.0f", v)
+}
+
+// clampPercent округляет и ограничивает долю выполнения в 0..100: PercentDone в DTO
+// документирован как 0..100, а переплата/перевыполнение цели в данных не должны
+// превращать это в бессмысленные >100%.
+func clampPercent(v float64) int {
+	return int(math.Max(0, math.Min(100, math.Round(v))))
 }
