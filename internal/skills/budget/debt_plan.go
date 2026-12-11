@@ -391,7 +391,7 @@ func formatDebtProgress(d budget.Debt, nowFn func() time.Time) string {
 		now = nowFn
 	}
 	symbol := currencySymbol(d.Currency)
-	elapsed := wholeMonthsBetween(*d.PlanFixedAt, now())
+	elapsed := budget.WholeMonthsBetween(*d.PlanFixedAt, now())
 	rate := interestRateOf(d)
 	expected := budget.ExpectedBalanceAfterMonths(*d.PlanStartBalance, rate, *d.PlannedMonthly, elapsed)
 	current := d.TotalAmount - d.PaidAmount
@@ -419,19 +419,4 @@ func formatDebtProgress(d budget.Debt, nowFn func() time.Time) string {
 		line += fmt.Sprintf(" — внимание: текущий платёж больше не покрывает план (%s)", payoffErrorText(err, symbol))
 	}
 	return line
-}
-
-// wholeMonthsBetween — целое число полных месяцев между from и to (>=0).
-func wholeMonthsBetween(from, to time.Time) int {
-	if to.Before(from) {
-		return 0
-	}
-	months := (to.Year()-from.Year())*12 + int(to.Month()) - int(from.Month())
-	if to.Day() < from.Day() {
-		months--
-	}
-	if months < 0 {
-		return 0
-	}
-	return months
 }

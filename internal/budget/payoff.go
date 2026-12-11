@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"time"
 )
 
 // Strategy — порядок приоритизации долгов в портфельном плане (FR3.1).
@@ -324,4 +325,21 @@ func ExpectedBalanceAfterMonths(startBalance, monthlyRate, payment float64, mont
 		}
 	}
 	return remaining
+}
+
+// WholeMonthsBetween — целое число полных месяцев между from и to (>=0). Используется
+// debt_progress (боевой текст в budgetskill) и карточкой «Долги и сбережения» в internal/web —
+// общая утилита дат для планирования долгов/целей.
+func WholeMonthsBetween(from, to time.Time) int {
+	if to.Before(from) {
+		return 0
+	}
+	months := (to.Year()-from.Year())*12 + int(to.Month()) - int(from.Month())
+	if to.Day() < from.Day() {
+		months--
+	}
+	if months < 0 {
+		return 0
+	}
+	return months
 }

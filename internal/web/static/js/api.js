@@ -66,6 +66,9 @@ export const deleteWindow = (cur) => call('DELETE', '/api/plan/window' + q(cur))
 // Регулярные платежи: список правил повтора, включая приостановленные.
 export const getRecurring = (cur) => call('GET', '/api/plan/recurring' + q(cur));
 
+// Карточка «Долги и сбережения» на главном экране: список активных долгов и целей накопления.
+export const getDebtsSavings = () => call('GET', '/api/plan/debts-savings').then((b) => (b && b.items) || []);
+
 // Лимиты категорий (ADR-011). Эффект лимита (предпросмотр) и подсказку суммы считает сервер.
 export const addLimit = (cur, body) => call('POST', '/api/plan/limits' + q(cur), body);
 export const editLimit = (cur, id, body) => call('PUT', '/api/plan/limits/' + encodeURIComponent(id) + q(cur), body);

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math"
 	"testing"
+	"time"
 )
 
 func almostEqual(a, b, tol float64) bool {
@@ -264,6 +265,26 @@ func TestExpectedBalanceAfterMonths(t *testing.T) {
 			got := ExpectedBalanceAfterMonths(tc.startBalance, tc.rate, tc.payment, tc.months)
 			if !almostEqual(got, tc.want, 0.01) {
 				t.Errorf("ExpectedBalanceAfterMonths() = %.2f, want %.2f", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestWholeMonthsBetween(t *testing.T) {
+	cases := []struct {
+		name     string
+		from, to time.Time
+		want     int
+	}{
+		{"exact month", time.Date(2026, 1, 15, 0, 0, 0, 0, time.UTC), time.Date(2026, 3, 15, 0, 0, 0, 0, time.UTC), 2},
+		{"day not reached yet: rounds down", time.Date(2026, 1, 15, 0, 0, 0, 0, time.UTC), time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC), 1},
+		{"to before from clamps to 0", time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), 0},
+		{"same instant", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := WholeMonthsBetween(tc.from, tc.to); got != tc.want {
+				t.Errorf("WholeMonthsBetween() = %d, want %d", got, tc.want)
 			}
 		})
 	}
