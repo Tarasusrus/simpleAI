@@ -68,7 +68,7 @@ func runPlanWeb(ctx context.Context, cfg config.Config, logger *slog.Logger, poo
 	}
 	srv.WithLimits(svc, planrepo.NewLimitSuggester(store)).WithCategoryHider(svc).WithCategoryTransactions(svc).WithRuleViewer(svc).WithWindowEditor(svc).
 		WithTransactions(txedit.NewService(store, categories.NewStore(pool))).
-		WithDebtsSavings(store)
+		WithDebtsSavings(store).WithDebtEditor(store)
 	if err := srv.Run(ctx); err != nil {
 		logger.Error("plan web stopped", "err", err)
 	}

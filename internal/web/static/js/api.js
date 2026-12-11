@@ -68,6 +68,13 @@ export const getRecurring = (cur) => call('GET', '/api/plan/recurring' + q(cur))
 
 // Карточка «Долги и сбережения» на главном экране: список активных долгов и целей накопления.
 export const getDebtsSavings = () => call('GET', '/api/plan/debts-savings').then((b) => (b && b.items) || []);
+// CRUD долгов: добавить/получить (форма «изменить»)/изменить (в т.ч. увеличить/уменьшить/
+// скорректировать остаток)/удалить. Add/Patch/Delete отдают свежий список той же формы,
+// что GET — вызывающему не нужен отдельный повторный запрос.
+export const addDebt = (body) => call('POST', '/api/plan/debts', body).then((b) => (b && b.items) || []);
+export const getDebt = (id) => call('GET', '/api/plan/debts/' + encodeURIComponent(id));
+export const patchDebt = (id, body) => call('PATCH', '/api/plan/debts/' + encodeURIComponent(id), body).then((b) => (b && b.items) || []);
+export const deleteDebt = (id) => call('DELETE', '/api/plan/debts/' + encodeURIComponent(id)).then((b) => (b && b.items) || []);
 
 // Лимиты категорий (ADR-011). Эффект лимита (предпросмотр) и подсказку суммы считает сервер.
 export const addLimit = (cur, body) => call('POST', '/api/plan/limits' + q(cur), body);

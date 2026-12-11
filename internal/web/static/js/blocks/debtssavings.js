@@ -1,9 +1,15 @@
-import { h } from '../dom.js';
+import { h, field } from '../dom.js';
 import { money } from '../fmt.js';
+import { addDebt, getDebt, patchDebt, deleteDebt } from '../api.js';
 
 // Карточка «Долги и сбережения» на главном экране. Данные приходят через ctx.debtsSavings()
 // (отдельный запрос в main.js, не часть view окна). Показ/скрытие — чисто клиентская
 // настройка в localStorage, сервер её не знает.
+//
+// CRUD — только для долгов (кнопка «+ Долг», «изменить»/«удалить» у каждой строки-долга):
+// добавить, увеличить/уменьшить/скорректировать сумму (totalAmount/paidAmount в форме
+// «изменить» — то же самое поле, просто другое число), переименовать, сменить валюту/ставку/
+// контрагента, удалить. Цели накоплений в этой карточке по-прежнему только для чтения.
 const KEY = 'debts_savings_shown';
 
 function isShown() {
@@ -13,12 +19,99 @@ function setShown(v) {
   try { localStorage.setItem(KEY, v ? '1' : '0'); } catch (e) { /* не страшно: останется показанным */ }
 }
 
+// editingId/editingData — какой долг сейчас открыт в форме «изменить» и его исходные поля
+// (null → ещё не загружены с сервера). openAdd — открыта ли форма «+ Долг». Переживают
+// перерисовку блока (как `open` в forms.js), но не переживают полный редрол страницы —
+// это тот же компромисс, что и у «перенести»/«изменить» в row.js.
+let openAdd = false;
+let editingId = null;
+let editingData = null;
+
+function curSelect(name, value) {
+  return h('select', { name }, ['RUB', 'THB', 'USD', 'EUR'].map((c) => h('option', { value: c, selected: c === value }, c)));
+}
+
+// debtForm — одна форма и под «+ Долг», и под «изменить»: поля те же, разница — showPaid
+// (поле «уже выплачено» нужно только у правки: новый долг не бывает частично оплаченным
+// в момент добавления) и то, что делает submit.
+function debtForm({ values, showPaid, title, submitLabel, onSubmit, onClose }) {
+  const v = values || {};
+  const name = h('input', { name: 'name', value: v.name || '', required: true, placeholder: 'название' });
+  const totalAmount = h('input', {
+    name: 'totalAmount', type: 'number', step: '0.01', min: '0.01', inputmode: 'decimal', class: 'md', required: true,
+    value: v.totalAmount != null ? String(v.totalAmount) : '',
+  });
+  const paidAmount = h('input', {
+    name: 'paidAmount', type: 'number', step: '0.01', min: '0', inputmode: 'decimal', class: 'md',
+    value: v.paidAmount != null ? String(v.paidAmount) : '',
+  });
+  const currency = curSelect('currency', v.currency || 'RUB');
+  const direction = h('select', { name: 'direction' },
+    h('option', { value: 'owe', selected: (v.direction || 'owe') === 'owe' }, 'я должен'),
+    h('option', { value: 'owed', selected: v.direction === 'owed' }, 'мне должны'));
+  const counterparty = h('input', { name: 'counterparty', class: 'wide', value: v.counterparty || '', placeholder: 'кому/от кого (необязательно)' });
+  const interestRate = h('input', {
+    name: 'interestRate', type: 'number', step: '0.001', min: '0', max: '1', class: 'sm', placeholder: '0.024',
+    value: v.interestRate != null ? String(v.interestRate) : '',
+  });
+  const monthlyPayment = h('input', {
+    name: 'monthlyPayment', type: 'number', step: '0.01', min: '0', class: 'md', placeholder: 'платёж/мес',
+    value: v.monthlyPayment != null ? String(v.monthlyPayment) : '',
+  });
+  const status = h('div', { class: 'hint' });
+  const save = h('button', { type: 'submit' }, submitLabel);
+  const form = h('form', { class: 'top' },
+    h('div', { class: 'row' }, h('b', null, title)),
+    h('div', { class: 'row' },
+      field('Название', name, 'wide'), field('Сумма долга', totalAmount), field('Валюта', currency)),
+    showPaid ? h('div', { class: 'row' }, field('Уже выплачено', paidAmount)) : null,
+    h('div', { class: 'row' },
+      field('Направление', direction), field('Контрагент', counterparty, 'wide')),
+    h('div', { class: 'row' },
+      field('Ставка в месяц, 0..1', interestRate), field('Платёж/мес', monthlyPayment)),
+    status,
+    h('div', { class: 'row' }, save, h('button', { type: 'button', class: 'ghost', onclick: onClose }, 'Закрыть')));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    status.textContent = '';
+    status.classList.remove('err');
+    save.disabled = true;
+    const body = {
+      name: name.value.trim(), currency: currency.value, direction: direction.value,
+      counterparty: counterparty.value.trim(),
+    };
+    if (totalAmount.value !== '') body.totalAmount = Number(totalAmount.value);
+    if (showPaid && paidAmount.value !== '') body.paidAmount = Number(paidAmount.value);
+    if (interestRate.value !== '') body.interestRate = Number(interestRate.value);
+    if (monthlyPayment.value !== '') body.monthlyPayment = Number(monthlyPayment.value);
+    try {
+      await onSubmit(body);
+    } catch (err) {
+      status.textContent = err.message || 'Не удалось сохранить.';
+      status.classList.add('err');
+      save.disabled = false;
+    }
+  });
+  return form;
+}
+
 export function render(view, cur, ctx) {
   const items = (ctx && ctx.debtsSavings && ctx.debtsSavings()) || [];
-  if (!items.length) return h('div');
-
   const shown = isShown();
   const redraw = () => { if (ctx && ctx.redraw) ctx.redraw(); };
+  // afterChange — после добавить/изменить/удалить: сервер уже вернул свежий список,
+  // подхватываем его тем же путём, что main.js использует для команд окна. Закрываем
+  // только ту форму, которая и была источником действия: правка/удаление долга A не
+  // должны молча захлопывать открытую форму правки долга B с несохранёнными правками.
+  const afterChange = (newItems, affectedId) => {
+    if (affectedId === undefined) {
+      openAdd = false;
+    } else if (editingId === affectedId) {
+      editingId = null; editingData = null;
+    }
+    if (ctx && ctx.onDebtsChanged) ctx.onDebtsChanged(newItems); else redraw();
+  };
+
   const toggle = h('div', { class: 'toggle-wrap' },
     h('span', { class: 'toggle-label' }, shown ? 'показано на главном' : 'скрыто с главного'),
     h('button', {
@@ -28,26 +121,74 @@ export function render(view, cur, ctx) {
     }, h('i')));
 
   if (!shown) {
+    if (!items.length) return h('div');
     return h('div', { class: 'hidden-pill show' },
       'Блок «Долги и сбережения» скрыт с главного экрана.',
       h('a', { onclick: () => { setShown(true); redraw(); } }, 'показать'));
   }
 
-  const card = h('div', { class: 'card' }, items.map((it) => {
+  const addBtn = h('button', {
+    type: 'button', class: 'add' + (openAdd ? ' on' : ''),
+    onclick: () => { openAdd = !openAdd; redraw(); },
+  }, '＋ Долг');
+
+  const rows = [];
+  items.forEach((it) => {
     const tagClass = it.kind === 'debt' ? 'db' : 'sv';
     const tagText = it.kind === 'debt' ? 'долг' : 'сбережения';
     const pct = Math.max(0, Math.min(100, it.percentDone || 0));
-    return h('div', { class: 'it' },
+    const isEditingThis = it.kind === 'debt' && it.id && editingId === it.id;
+    const extras = [it.detail || null];
+    if (it.kind === 'debt' && it.id) {
+      extras.push(h('a', {
+        class: 'x', href: '#',
+        onclick: (e) => {
+          e.preventDefault();
+          editingId = isEditingThis ? null : it.id;
+          editingData = null;
+          redraw();
+        },
+      }, isEditingThis ? 'закрыть' : 'изменить'));
+      extras.push(h('a', {
+        class: 'x', href: '#',
+        onclick: (e) => {
+          e.preventDefault();
+          if (!confirm('Удалить долг «' + it.name + '»?')) return;
+          deleteDebt(it.id).then((items) => afterChange(items, it.id)).catch((err) => alert(err.message || 'Не удалось удалить.'));
+        },
+      }, 'удалить'));
+    }
+    rows.push(h('div', { class: 'it' },
       h('div', { class: 'd' }, it.icon),
       h('div', null, h('b', null, it.name), ' ', h('span', { class: 'tag ' + tagClass }, tagText)),
       h('div', { class: 'a' }, money(it.amount, it.currency), h('small', null, 'из ' + money(it.total, it.currency))),
-      it.detail ? h('div', { class: 'r' }, it.detail) : null,
-      h('div', { class: 'bar2' }, h('i', { class: tagClass, 'data-w': String(pct) })));
-  }));
+      h('div', { class: 'r' }, extras.filter(Boolean)),
+      h('div', { class: 'bar2' }, h('i', { class: tagClass, 'data-w': String(pct) }))));
+
+    if (!isEditingThis) return;
+    const panel = h('div', { class: 'it ed' }, 'Загрузка…');
+    if (editingData) {
+      panel.replaceChildren(debtForm({
+        values: editingData, showPaid: true, title: 'Изменить долг', submitLabel: 'Сохранить',
+        onClose: () => { editingId = null; editingData = null; redraw(); },
+        onSubmit: (body) => patchDebt(it.id, body).then((items) => afterChange(items, it.id)),
+      }));
+    } else {
+      getDebt(it.id).then((d) => { editingData = d; redraw(); })
+        .catch((err) => { editingId = null; alert(err.message || 'Не удалось загрузить долг.'); redraw(); });
+    }
+    rows.push(panel);
+  });
 
   return h('section', null,
     h('h2', null, 'Долги и сбережения', toggle),
-    card,
+    h('div', { class: 'row' }, addBtn),
+    openAdd ? debtForm({
+      values: null, showPaid: false, title: 'Новый долг', submitLabel: 'Добавить',
+      onClose: () => { openAdd = false; redraw(); },
+      onSubmit: (body) => addDebt(body).then(afterChange),
+    }) : null,
+    rows.length ? h('div', { class: 'card' }, rows) : null,
     h('div', { class: 'note' },
       'Платёж по долгу и отчисление в сбережения не считаются обычным расходом в прогнозе — свои строки.'));
 }

@@ -68,6 +68,8 @@ type Server struct {
 	windowEditor WindowEditor
 	// debtsSavings — карточка «Долги и сбережения» на главном экране; nil — маршрут отвечает 404.
 	debtsSavings DebtSavingsViewer
+	// debtEditor — добавить/изменить/удалить долг; nil — маршруты отвечают 404.
+	debtEditor DebtEditor
 }
 
 // New собирает сервер. Невалидный конфиг (в том числе слабый токен) — ошибка:

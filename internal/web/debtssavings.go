@@ -2,6 +2,8 @@ package web
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -9,11 +11,16 @@ import (
 	"time"
 
 	"simpleAI/internal/budget"
+
+	"github.com/google/uuid"
 )
 
 // Карточка «Долги и сбережения» на главном экране (окно): активные долги и активные
 // цели накоплений с прогресс-баром каждый. Показ/скрытие на главном — чисто клиентская
 // настройка (localStorage), сервер всегда отдаёт данные.
+//
+// Редактирование (CRUD) пока только для долгов: добавить/изменить/удалить через
+// /api/plan/debts — цели накоплений в этой карточке по-прежнему только для чтения.
 
 // DebtSavingsViewer — то, что вебу нужно от budget.Store для этой карточки (ISP).
 type DebtSavingsViewer interface {
@@ -27,8 +34,27 @@ func (s *Server) WithDebtsSavings(v DebtSavingsViewer) *Server {
 	return s
 }
 
+// DebtEditor — то, что вебу нужно от budget.Store, чтобы добавлять/менять/удалять
+// долги (ISP, отдельно от чтения — DebtSavingsViewer).
+type DebtEditor interface {
+	GetDebt(ctx context.Context, id uuid.UUID) (*budget.Debt, error)
+	AddDebt(ctx context.Context, d budget.Debt) error
+	PatchDebt(ctx context.Context, id uuid.UUID, p budget.DebtPatch) (*budget.Debt, error)
+	DeleteDebt(ctx context.Context, id uuid.UUID) error
+}
+
+// WithDebtEditor подключает добавление/правку/удаление долгов. Без него маршруты
+// POST/PATCH/DELETE /api/plan/debts(/{id}) отвечают 404; список (GET .../debts-savings)
+// продолжает работать через DebtSavingsViewer независимо от этого.
+func (s *Server) WithDebtEditor(e DebtEditor) *Server {
+	s.debtEditor = e
+	return s
+}
+
 // DebtSavingsItemDTO — одна строка карточки: долг ИЛИ цель накопления.
 type DebtSavingsItemDTO struct {
+	// ID — только у долгов (пусто у цели накопления): нужен для изменить/удалить.
+	ID   string `json:"id"`
 	Kind string `json:"kind"` // "debt" | "savings"
 	Icon string `json:"icon"`
 	Name string `json:"name"`
@@ -43,27 +69,22 @@ type DebtSavingsItemDTO struct {
 	Detail      string `json:"detail"`
 }
 
-// DebtSavingsDTO — ответ GET /api/plan/debts-savings.
+// DebtSavingsDTO — ответ GET /api/plan/debts-savings (и любой команды ниже — отдают
+// свежий список тем же способом, каким это делают команды /api/plan/* окна).
 type DebtSavingsDTO struct {
 	Items []DebtSavingsItemDTO `json:"items"`
 }
 
-func (s *Server) handleDebtsSavings(w http.ResponseWriter, r *http.Request) {
-	if s.debtsSavings == nil {
-		writeError(w, http.StatusNotFound, "Карточка «Долги и сбережения» не включена.")
-		return
-	}
-	debts, err := s.debtsSavings.ListDebts(r.Context())
+// debtsSavingsSnapshot строит DebtSavingsDTO по текущим данным — общая точка и для
+// простого GET, и для ответа каждой команды добавить/изменить/удалить.
+func (s *Server) debtsSavingsSnapshot(ctx context.Context) (DebtSavingsDTO, error) {
+	debts, err := s.debtsSavings.ListDebts(ctx)
 	if err != nil {
-		s.logger.Error("debts/savings: list debts", "err", err)
-		writeError(w, http.StatusInternalServerError, "Не удалось загрузить долги.")
-		return
+		return DebtSavingsDTO{}, fmt.Errorf("list debts: %w", err)
 	}
-	goals, err := s.debtsSavings.ListGoals(r.Context())
+	goals, err := s.debtsSavings.ListGoals(ctx)
 	if err != nil {
-		s.logger.Error("debts/savings: list goals", "err", err)
-		writeError(w, http.StatusInternalServerError, "Не удалось загрузить сбережения.")
-		return
+		return DebtSavingsDTO{}, fmt.Errorf("list goals: %w", err)
 	}
 
 	now := time.Now().UTC()
@@ -80,11 +101,221 @@ func (s *Server) handleDebtsSavings(w http.ResponseWriter, r *http.Request) {
 		}
 		out.Items = append(out.Items, goalItemDTO(g, now))
 	}
-	writeJSON(w, out)
+	return out, nil
+}
+
+// respondDebtsSavings отдаёт свежий снимок карточки с заданным статусом (200 у списка
+// и правки, 201 у добавления) — тот же приём, что respondView у команд окна.
+func (s *Server) respondDebtsSavings(w http.ResponseWriter, r *http.Request, status int) {
+	out, err := s.debtsSavingsSnapshot(r.Context())
+	if err != nil {
+		s.logger.Error("debts/savings: snapshot", "err", err)
+		writeError(w, http.StatusInternalServerError, "Не удалось обновить список.")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(out) //nolint:errcheck // клиент мог уйти
+}
+
+func (s *Server) handleDebtsSavings(w http.ResponseWriter, r *http.Request) {
+	if s.debtsSavings == nil {
+		writeError(w, http.StatusNotFound, "Карточка «Долги и сбережения» не включена.")
+		return
+	}
+	s.respondDebtsSavings(w, r, http.StatusOK)
+}
+
+// debtAddBody — тело POST /api/plan/debts. Нужны только name и totalAmount (как у
+// add_debt в боте) — остальное необязательно, чтобы добавить долг можно было
+// «легко и непринуждённо», без заполнения всех полей сразу.
+type debtAddBody struct {
+	Name           string   `json:"name"`
+	TotalAmount    float64  `json:"totalAmount"`
+	Currency       string   `json:"currency"`
+	Direction      string   `json:"direction"` // "owe" | "owed", пусто — owe
+	Counterparty   string   `json:"counterparty"`
+	InterestRate   *float64 `json:"interestRate"`
+	MonthlyPayment *float64 `json:"monthlyPayment"`
+}
+
+// handleDebtAdd: POST /api/plan/debts — добавить долг.
+func (s *Server) handleDebtAdd(w http.ResponseWriter, r *http.Request) {
+	if s.debtEditor == nil {
+		writeError(w, http.StatusNotFound, "Управление долгами не включено.")
+		return
+	}
+	var b debtAddBody
+	if !decode(w, r, &b) {
+		return
+	}
+	name := strings.TrimSpace(b.Name)
+	if name == "" {
+		writeError(w, http.StatusBadRequest, "Нужно название долга.")
+		return
+	}
+	if b.TotalAmount <= 0 {
+		writeError(w, http.StatusBadRequest, "Сумма долга должна быть больше нуля.")
+		return
+	}
+	d := budget.Debt{
+		Name: name, TotalAmount: b.TotalAmount,
+		Currency:       strings.ToUpper(strings.TrimSpace(b.Currency)),
+		Direction:      strings.TrimSpace(b.Direction),
+		Counterparty:   strings.TrimSpace(b.Counterparty),
+		InterestRate:   b.InterestRate,
+		MonthlyPayment: b.MonthlyPayment,
+	}
+	if d.Direction == "" {
+		d.Direction = "owe"
+	}
+	if err := s.debtEditor.AddDebt(r.Context(), d); err != nil {
+		s.writeDebtError(w, err)
+		return
+	}
+	s.logger.Info("plan web command", "command", "debt_add", "added_by", "web")
+	s.respondDebtsSavings(w, r, http.StatusCreated)
+}
+
+// DebtEditDTO — долг для формы «изменить»: исходные поля, не отображаемые проекции
+// (в отличие от DebtSavingsItemDTO, где Amount/Total/PercentDone уже посчитаны).
+type DebtEditDTO struct {
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	TotalAmount    float64  `json:"totalAmount"`
+	PaidAmount     float64  `json:"paidAmount"`
+	Currency       string   `json:"currency"`
+	Direction      string   `json:"direction"`
+	Counterparty   string   `json:"counterparty"`
+	InterestRate   *float64 `json:"interestRate"`
+	MonthlyPayment *float64 `json:"monthlyPayment"`
+}
+
+func debtEditDTO(d budget.Debt) DebtEditDTO {
+	return DebtEditDTO{
+		ID: d.ID.String(), Name: d.Name, TotalAmount: d.TotalAmount, PaidAmount: d.PaidAmount,
+		Currency: d.Currency, Direction: d.Direction, Counterparty: d.Counterparty,
+		InterestRate: d.InterestRate, MonthlyPayment: d.MonthlyPayment,
+	}
+}
+
+// handleDebtGet: GET /api/plan/debts/{id} — долг для формы «изменить».
+func (s *Server) handleDebtGet(w http.ResponseWriter, r *http.Request) {
+	if s.debtEditor == nil {
+		writeError(w, http.StatusNotFound, "Управление долгами не включено.")
+		return
+	}
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Некорректный id долга.")
+		return
+	}
+	d, err := s.debtEditor.GetDebt(r.Context(), id)
+	if err != nil {
+		s.writeDebtError(w, err)
+		return
+	}
+	writeJSON(w, debtEditDTO(*d))
+}
+
+// debtPatchBody — тело PATCH /api/plan/debts/{id}. Любое поле необязательно: нет
+// поля — не меняем (как у TransactionPatch/DebtPatch). totalAmount и paidAmount —
+// это и есть «увеличить/уменьшить/скорректировать»: шлём новое значение целиком.
+type debtPatchBody struct {
+	Name           *string  `json:"name"`
+	TotalAmount    *float64 `json:"totalAmount"`
+	PaidAmount     *float64 `json:"paidAmount"`
+	Currency       *string  `json:"currency"`
+	Direction      *string  `json:"direction"`
+	Counterparty   *string  `json:"counterparty"`
+	InterestRate   *float64 `json:"interestRate"`
+	MonthlyPayment *float64 `json:"monthlyPayment"`
+}
+
+func (b debtPatchBody) patch() budget.DebtPatch {
+	p := budget.DebtPatch{
+		TotalAmount: b.TotalAmount, PaidAmount: b.PaidAmount, Counterparty: b.Counterparty,
+		InterestRate: b.InterestRate, MonthlyPayment: b.MonthlyPayment,
+	}
+	if b.Name != nil {
+		p.Name = strings.TrimSpace(*b.Name)
+	}
+	if b.Currency != nil {
+		p.Currency = strings.ToUpper(strings.TrimSpace(*b.Currency))
+	}
+	if b.Direction != nil {
+		p.Direction = strings.TrimSpace(*b.Direction)
+	}
+	return p
+}
+
+// handleDebtPatch: PATCH /api/plan/debts/{id} — изменить/скорректировать долг.
+func (s *Server) handleDebtPatch(w http.ResponseWriter, r *http.Request) {
+	if s.debtEditor == nil {
+		writeError(w, http.StatusNotFound, "Управление долгами не включено.")
+		return
+	}
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Некорректный id долга.")
+		return
+	}
+	var b debtPatchBody
+	if !decode(w, r, &b) {
+		return
+	}
+	if _, err := s.debtEditor.PatchDebt(r.Context(), id, b.patch()); err != nil {
+		s.writeDebtError(w, err)
+		return
+	}
+	s.logger.Info("plan web command", "command", "debt_edit", "id", id, "added_by", "web")
+	s.respondDebtsSavings(w, r, http.StatusOK)
+}
+
+// handleDebtDelete: DELETE /api/plan/debts/{id} — удалить долг.
+func (s *Server) handleDebtDelete(w http.ResponseWriter, r *http.Request) {
+	if s.debtEditor == nil {
+		writeError(w, http.StatusNotFound, "Управление долгами не включено.")
+		return
+	}
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Некорректный id долга.")
+		return
+	}
+	if err := s.debtEditor.DeleteDebt(r.Context(), id); err != nil {
+		s.writeDebtError(w, err)
+		return
+	}
+	s.logger.Info("plan web command", "command", "debt_delete", "id", id, "added_by", "web")
+	s.respondDebtsSavings(w, r, http.StatusOK)
+}
+
+// writeDebtError переводит ошибку домена долгов в понятный ответ.
+func (s *Server) writeDebtError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, budget.ErrDebtNotFound):
+		writeError(w, http.StatusNotFound, "Долг не найден.")
+	case errors.Is(err, budget.ErrInvalidInterestRate):
+		writeError(w, http.StatusBadRequest, "Ставка должна быть от 0 до 1 (например 0.024 для 2.4% в месяц).")
+	case errors.Is(err, budget.ErrInvalidDirection):
+		writeError(w, http.StatusBadRequest, "Направление: «owe» (я должен) или «owed» (мне должны).")
+	case errors.Is(err, budget.ErrDebtAmountInvalid):
+		writeError(w, http.StatusBadRequest, "Сумма долга должна быть больше нуля, выплачено — не больше суммы долга и не меньше нуля.")
+	case errors.Is(err, budget.ErrDebtPatchEmpty):
+		writeError(w, http.StatusBadRequest, "Нужно хотя бы одно поле для изменения.")
+	default:
+		s.logger.Error("debts/savings: command", "err", err)
+		writeError(w, http.StatusInternalServerError, "Не удалось сохранить. Попробуй ещё раз.")
+	}
 }
 
 func (s *Server) registerDebtsSavingsRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/plan/debts-savings", s.auth(http.HandlerFunc(s.handleDebtsSavings)))
+	mux.Handle("POST /api/plan/debts", s.auth(http.HandlerFunc(s.handleDebtAdd)))
+	mux.Handle("GET /api/plan/debts/{id}", s.auth(http.HandlerFunc(s.handleDebtGet)))
+	mux.Handle("PATCH /api/plan/debts/{id}", s.auth(http.HandlerFunc(s.handleDebtPatch)))
+	mux.Handle("DELETE /api/plan/debts/{id}", s.auth(http.HandlerFunc(s.handleDebtDelete)))
 }
 
 func debtItemDTO(d budget.Debt, now time.Time) DebtSavingsItemDTO {
@@ -97,7 +328,7 @@ func debtItemDTO(d budget.Debt, now time.Time) DebtSavingsItemDTO {
 		pct = clampPercent(d.PaidAmount / d.TotalAmount * 100)
 	}
 	return DebtSavingsItemDTO{
-		Kind: "debt", Icon: "💳", Name: d.Name, Currency: currency,
+		ID: d.ID.String(), Kind: "debt", Icon: "💳", Name: d.Name, Currency: currency,
 		Amount: d.TotalAmount - d.PaidAmount, Total: int(math.Round(d.TotalAmount)),
 		PercentDone: pct, Detail: debtDetailText(d, now),
 	}
@@ -148,7 +379,7 @@ func goalItemDTO(g budget.Goal, now time.Time) DebtSavingsItemDTO {
 		pct = clampPercent(g.CurrentAmount / g.TargetAmount * 100)
 	}
 	return DebtSavingsItemDTO{
-		Kind: "savings", Icon: "🎯", Name: g.Name, Currency: "RUB",
+		ID: g.ID.String(), Kind: "savings", Icon: "🎯", Name: g.Name, Currency: "RUB",
 		Amount: g.CurrentAmount, Total: int(math.Round(g.TargetAmount)),
 		PercentDone: pct, Detail: goalDetailText(g, now),
 	}

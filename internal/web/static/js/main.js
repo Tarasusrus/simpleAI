@@ -47,6 +47,9 @@ const ctx = {
   // reload — перечитать окно с сервера (например, после «Отменить», когда лимита уже нет).
   reload: () => load(),
   debtsSavings: () => debtsSavingsItems,
+  // onDebtsChanged — после добавить/изменить/удалить долг: сервер уже вернул свежий
+  // список в ответе команды, просто подхватываем его и перерисовываем карточку.
+  onDebtsChanged: (items) => { debtsSavingsItems = items; ctx.redraw(); },
   // toast — короткое сообщение с необязательным действием; «Отменить» действует, пока тост на экране.
   toast: showToast,
   onShowPast: () => { setPast(true); load(); },
