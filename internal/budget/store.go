@@ -374,17 +374,60 @@ func (s *Store) ListGoals(ctx context.Context) ([]Goal, error) {
 
 // --- Долги ---
 
-// AddDebt создаёт запись о долге.
+// AddDebt создаёт запись о долге. Currency по умолчанию "RUB" (как у основного cashflow),
+// если не задана явно — существующие вызовы без этого поля продолжают работать (AC-A2).
 func (s *Store) AddDebt(ctx context.Context, d Debt) error {
 	if d.ID == uuid.Nil {
 		d.ID = uuid.New()
 	}
+	currency := d.Currency
+	if currency == "" {
+		currency = "RUB"
+	}
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO budget_debt (id, name, total_amount, paid_amount, monthly_payment, direction, counterparty, status, due_date)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-	`, d.ID, d.Name, d.TotalAmount, d.PaidAmount, d.MonthlyPayment, d.Direction, d.Counterparty, "active", d.DueDate)
+		INSERT INTO budget_debt (id, name, total_amount, paid_amount, monthly_payment, direction, counterparty, status, due_date, interest_rate, currency)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+	`, d.ID, d.Name, d.TotalAmount, d.PaidAmount, d.MonthlyPayment, d.Direction, d.Counterparty, "active", d.DueDate, d.InterestRate, currency)
 	if err != nil {
 		return fmt.Errorf("add debt: %w", err)
+	}
+	return nil
+}
+
+// UpdateDebtPlan фиксирует план по долгу (action debt_fix_plan, FR5). Last-write-wins (AC-E3).
+func (s *Store) UpdateDebtPlan(ctx context.Context, id uuid.UUID, monthly float64, targetPayoffDate time.Time) error {
+	if monthly <= 0 {
+		return fmt.Errorf("planned monthly payment must be positive")
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE budget_debt
+		SET planned_monthly = $2, target_payoff_date = $3, updated_at = $4
+		WHERE id = $1
+	`, id, monthly, targetPayoffDate, time.Now().UTC())
+	if err != nil {
+		return fmt.Errorf("update debt plan: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("debt %s not found", id)
+	}
+	return nil
+}
+
+// UpdateDebtRate задаёт/меняет месячную ставку долга (0..1).
+func (s *Store) UpdateDebtRate(ctx context.Context, id uuid.UUID, rate float64) error {
+	if rate < 0 || rate > 1 {
+		return fmt.Errorf("interest rate must be between 0 and 1")
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE budget_debt
+		SET interest_rate = $2, updated_at = $3
+		WHERE id = $1
+	`, id, rate, time.Now().UTC())
+	if err != nil {
+		return fmt.Errorf("update debt rate: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("debt %s not found", id)
 	}
 	return nil
 }
@@ -410,7 +453,8 @@ func (s *Store) PayDebt(ctx context.Context, id uuid.UUID, amount float64) error
 // ListDebts возвращает все долги.
 func (s *Store) ListDebts(ctx context.Context) ([]Debt, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, name, total_amount, paid_amount, monthly_payment, direction, counterparty, status, due_date, created_at, updated_at
+		SELECT id, name, total_amount, paid_amount, monthly_payment, direction, counterparty, status, due_date,
+		       interest_rate, planned_monthly, target_payoff_date, currency, created_at, updated_at
 		FROM budget_debt
 		ORDER BY status, created_at DESC
 	`)
@@ -422,7 +466,8 @@ func (s *Store) ListDebts(ctx context.Context) ([]Debt, error) {
 	var out []Debt
 	for rows.Next() {
 		var d Debt
-		if err := rows.Scan(&d.ID, &d.Name, &d.TotalAmount, &d.PaidAmount, &d.MonthlyPayment, &d.Direction, &d.Counterparty, &d.Status, &d.DueDate, &d.CreatedAt, &d.UpdatedAt); err != nil {
+		if err := rows.Scan(&d.ID, &d.Name, &d.TotalAmount, &d.PaidAmount, &d.MonthlyPayment, &d.Direction, &d.Counterparty, &d.Status, &d.DueDate,
+			&d.InterestRate, &d.PlannedMonthly, &d.TargetPayoffDate, &d.Currency, &d.CreatedAt, &d.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("scan debt: %w", err)
 		}
 		out = append(out, d)

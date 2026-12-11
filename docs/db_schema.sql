@@ -109,6 +109,12 @@ CREATE TABLE budget_debt (
     counterparty TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paid')),
     due_date DATE,
+    -- debt-payoff-planner (00034): месячная ставка 0..1, NULL = неизвестна (трактуется как 0)
+    interest_rate NUMERIC(6, 4) CHECK (interest_rate IS NULL OR (interest_rate >= 0 AND interest_rate <= 1)),
+    -- зафиксированный план (debt_fix_plan), не путать с monthly_payment
+    planned_monthly NUMERIC(12, 2) CHECK (planned_monthly IS NULL OR planned_monthly > 0),
+    target_payoff_date DATE,
+    currency TEXT NOT NULL DEFAULT 'RUB',
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now()
 );
