@@ -58,6 +58,10 @@ function debtForm({ values, showPaid, title, submitLabel, onSubmit, onClose }) {
     name: 'monthlyPayment', type: 'number', step: '0.01', min: '0', class: 'md', placeholder: 'платёж/мес',
     value: v.monthlyPayment != null ? String(v.monthlyPayment) : '',
   });
+  const dueDate = h('input', {
+    name: 'dueDate', type: 'date', class: 'md',
+    value: v.dueDate || '',
+  });
   const status = h('div', { class: 'hint' });
   const save = h('button', { type: 'submit' }, submitLabel);
   const form = h('form', { class: 'top' },
@@ -68,7 +72,7 @@ function debtForm({ values, showPaid, title, submitLabel, onSubmit, onClose }) {
     h('div', { class: 'row' },
       field('Направление', direction), field('Контрагент', counterparty, 'wide')),
     h('div', { class: 'row' },
-      field('Ставка в месяц, 0..1', interestRate), field('Платёж/мес', monthlyPayment)),
+      field('Ставка в месяц, 0..1', interestRate), field('Платёж/мес', monthlyPayment), field('Дата возврата', dueDate)),
     status,
     h('div', { class: 'row' }, save, h('button', { type: 'button', class: 'ghost', onclick: onClose }, 'Закрыть')));
   form.addEventListener('submit', async (e) => {
@@ -84,6 +88,7 @@ function debtForm({ values, showPaid, title, submitLabel, onSubmit, onClose }) {
     if (showPaid && paidAmount.value !== '') body.paidAmount = Number(paidAmount.value);
     if (interestRate.value !== '') body.interestRate = Number(interestRate.value);
     if (monthlyPayment.value !== '') body.monthlyPayment = Number(monthlyPayment.value);
+    if (dueDate.value !== '') body.dueDate = dueDate.value;
     try {
       await onSubmit(body);
     } catch (err) {

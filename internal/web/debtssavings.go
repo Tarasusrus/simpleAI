@@ -137,6 +137,8 @@ type debtAddBody struct {
 	Counterparty   string   `json:"counterparty"`
 	InterestRate   *float64 `json:"interestRate"`
 	MonthlyPayment *float64 `json:"monthlyPayment"`
+	// DueDate — дата возврата долга, "YYYY-MM-DD"; пусто — не указана.
+	DueDate string `json:"dueDate"`
 }
 
 // handleDebtAdd: POST /api/plan/debts — добавить долг.
@@ -158,6 +160,11 @@ func (s *Server) handleDebtAdd(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Сумма долга должна быть больше нуля.")
 		return
 	}
+	dueDate, ok := parseDueDate(b.DueDate)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "Дата возврата: укажи в формате ГГГГ-ММ-ДД.")
+		return
+	}
 	d := budget.Debt{
 		Name: name, TotalAmount: b.TotalAmount,
 		Currency:       strings.ToUpper(strings.TrimSpace(b.Currency)),
@@ -165,6 +172,7 @@ func (s *Server) handleDebtAdd(w http.ResponseWriter, r *http.Request) {
 		Counterparty:   strings.TrimSpace(b.Counterparty),
 		InterestRate:   b.InterestRate,
 		MonthlyPayment: b.MonthlyPayment,
+		DueDate:        dueDate,
 	}
 	if d.Direction == "" {
 		d.Direction = "owe"
@@ -189,14 +197,34 @@ type DebtEditDTO struct {
 	Counterparty   string   `json:"counterparty"`
 	InterestRate   *float64 `json:"interestRate"`
 	MonthlyPayment *float64 `json:"monthlyPayment"`
+	// DueDate — "YYYY-MM-DD", пусто — не указана.
+	DueDate string `json:"dueDate"`
 }
 
 func debtEditDTO(d budget.Debt) DebtEditDTO {
+	dueDate := ""
+	if d.DueDate != nil {
+		dueDate = d.DueDate.Format("2006-01-02")
+	}
 	return DebtEditDTO{
 		ID: d.ID.String(), Name: d.Name, TotalAmount: d.TotalAmount, PaidAmount: d.PaidAmount,
 		Currency: d.Currency, Direction: d.Direction, Counterparty: d.Counterparty,
-		InterestRate: d.InterestRate, MonthlyPayment: d.MonthlyPayment,
+		InterestRate: d.InterestRate, MonthlyPayment: d.MonthlyPayment, DueDate: dueDate,
 	}
+}
+
+// parseDueDate разбирает дату возврата долга из формы ("YYYY-MM-DD"). Пустая строка —
+// «не указана/не менять» (nil, ok=true); некорректный формат — ok=false.
+func parseDueDate(s string) (*time.Time, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil, true
+	}
+	t, err := time.Parse("2006-01-02", s)
+	if err != nil {
+		return nil, false
+	}
+	return &t, true
 }
 
 // handleDebtGet: GET /api/plan/debts/{id} — долг для формы «изменить».
@@ -230,9 +258,15 @@ type debtPatchBody struct {
 	Counterparty   *string  `json:"counterparty"`
 	InterestRate   *float64 `json:"interestRate"`
 	MonthlyPayment *float64 `json:"monthlyPayment"`
+	// DueDate — nil: не менять; указатель на "YYYY-MM-DD": установить эту дату.
+	// Указатель на "" пока не очищает дату (нет сигнала «очистить» в PatchDebt) —
+	// как и у InterestRate/MonthlyPayment.
+	DueDate *string `json:"dueDate"`
 }
 
-func (b debtPatchBody) patch() budget.DebtPatch {
+// patch переводит тело запроса в budget.DebtPatch. Возвращает ok=false, если dueDate
+// задан, но не парсится как "YYYY-MM-DD" — вызывающий код должен ответить 400.
+func (b debtPatchBody) patch() (budget.DebtPatch, bool) {
 	p := budget.DebtPatch{
 		TotalAmount: b.TotalAmount, PaidAmount: b.PaidAmount, Counterparty: b.Counterparty,
 		InterestRate: b.InterestRate, MonthlyPayment: b.MonthlyPayment,
@@ -246,7 +280,14 @@ func (b debtPatchBody) patch() budget.DebtPatch {
 	if b.Direction != nil {
 		p.Direction = strings.TrimSpace(*b.Direction)
 	}
-	return p
+	if b.DueDate != nil && strings.TrimSpace(*b.DueDate) != "" {
+		dueDate, ok := parseDueDate(*b.DueDate)
+		if !ok {
+			return p, false
+		}
+		p.DueDate = dueDate
+	}
+	return p, true
 }
 
 // handleDebtPatch: PATCH /api/plan/debts/{id} — изменить/скорректировать долг.
@@ -264,7 +305,12 @@ func (s *Server) handleDebtPatch(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &b) {
 		return
 	}
-	if _, err := s.debtEditor.PatchDebt(r.Context(), id, b.patch()); err != nil {
+	p, ok := b.patch()
+	if !ok {
+		writeError(w, http.StatusBadRequest, "Дата возврата: укажи в формате ГГГГ-ММ-ДД.")
+		return
+	}
+	if _, err := s.debtEditor.PatchDebt(r.Context(), id, p); err != nil {
 		s.writeDebtError(w, err)
 		return
 	}
@@ -335,6 +381,10 @@ func debtItemDTO(d budget.Debt, now time.Time) DebtSavingsItemDTO {
 }
 
 // debtDetailText — «платёж 5 000/мес · 2.4%/мес · закрыть к мар 2027 · в срок».
+// Платёж: заданный явно (MonthlyPayment) важнее всего; если его нет, но указана дата
+// возврата (DueDate) — считаем платёж, нужный, чтобы закрыть долг к этой дате; если нет
+// ни того ни другого, это оценка «закрыть за 5 лет» (DefaultMinPayment) — помечаем явно
+// как оценку, чтобы не выглядела как платёж, который пользователь сам указал.
 // Прогресс (в срок/опережение/отставание) считается только когда план зафиксирован
 // (debt_fix_plan) — так же, как debt_progress в боте (budget.ExpectedBalanceAfterMonths).
 func debtDetailText(d budget.Debt, now time.Time) string {
@@ -342,12 +392,23 @@ func debtDetailText(d budget.Debt, now time.Time) string {
 	if d.InterestRate != nil {
 		rate = *d.InterestRate
 	}
-	payment := budget.DefaultMinPayment(d)
-	if d.MonthlyPayment != nil && *d.MonthlyPayment > 0 {
-		payment = *d.MonthlyPayment
+
+	var paymentPart string
+	switch {
+	case d.MonthlyPayment != nil && *d.MonthlyPayment > 0:
+		paymentPart = fmt.Sprintf("платёж %s/мес", formatAmount(*d.MonthlyPayment))
+	case d.DueDate != nil:
+		months := budget.WholeMonthsBetween(now, *d.DueDate)
+		if months < 1 {
+			months = 1
+		}
+		balance := d.TotalAmount - d.PaidAmount
+		paymentPart = fmt.Sprintf("платёж ~%s/мес к %s", formatAmount(balance/float64(months)), ruMonthYear(*d.DueDate))
+	default:
+		paymentPart = fmt.Sprintf("платёж ~%s/мес (оценка на 5 лет, дата не указана)", formatAmount(budget.DefaultMinPayment(d)))
 	}
 
-	parts := []string{fmt.Sprintf("платёж %s/мес", formatAmount(payment))}
+	parts := []string{paymentPart}
 	if rate > 0 {
 		parts = append(parts, fmt.Sprintf("%.1f%%/мес", rate*100))
 	} else {
