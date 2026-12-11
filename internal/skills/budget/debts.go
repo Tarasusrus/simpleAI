@@ -2,6 +2,7 @@ package budgetskill
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"simpleAI/internal/budget"
@@ -30,8 +31,13 @@ func (s *BudgetSkill) addDebt(ctx context.Context, req budgetInput) (string, err
 	if req.Monthly > 0 {
 		d.MonthlyPayment = &req.Monthly
 	}
+	d.InterestRate = req.InterestRate
+	d.Currency = req.Currency
 
 	if err := s.store.AddDebt(ctx, d); err != nil {
+		if errors.Is(err, budget.ErrInvalidInterestRate) {
+			return "Ставка должна быть от 0 до 1 (например 0.024 для 2.4% в месяц) (invalid_rate)", nil
+		}
 		return "", fmt.Errorf("add debt: %w", err)
 	}
 
@@ -39,7 +45,8 @@ func (s *BudgetSkill) addDebt(ctx context.Context, req budgetInput) (string, err
 	if d.Direction == "owed" {
 		dir = "Мне должны"
 	}
-	result := fmt.Sprintf("📋 Долг записан: %s — %.0f ₽ (%s)", d.Name, d.TotalAmount, dir)
+	symbol := currencySymbol(d.Currency)
+	result := fmt.Sprintf("📋 Долг записан: %s — %.0f %s (%s)", d.Name, d.TotalAmount, symbol, dir)
 	if d.Counterparty != "" {
 		result += fmt.Sprintf("\nКонтрагент: %s", d.Counterparty)
 	}

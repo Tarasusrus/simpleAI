@@ -1,5 +1,5 @@
 // Единственное место форматирования: сервер отдаёт целые числа и ISO-даты.
-const SIGN = { RUB: '₽', THB: '฿' };
+const SIGN = { RUB: '₽', THB: '฿', USD: '$', EUR: '€' };
 const nf = new Intl.NumberFormat('ru-RU');
 
 export function money(n, cur) {

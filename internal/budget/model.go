@@ -115,17 +115,23 @@ type Goal struct {
 
 // Debt — долг или кредит.
 type Debt struct {
-	ID             uuid.UUID
-	Name           string
-	TotalAmount    float64
-	PaidAmount     float64
-	MonthlyPayment *float64
-	Direction      string // "owe" (я должен) | "owed" (мне должны)
-	Counterparty   string
-	Status         string // "active" | "paid"
-	DueDate        *time.Time
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	ID               uuid.UUID
+	Name             string
+	TotalAmount      float64
+	PaidAmount       float64
+	MonthlyPayment   *float64 // текущий фактический платёж (legacy-поле из add_debt/pay_debt)
+	Direction        string   // "owe" (я должен) | "owed" (мне должны)
+	Counterparty     string
+	Status           string // "active" | "paid"
+	DueDate          *time.Time
+	InterestRate     *float64   // месячная ставка, 0..1; nil — неизвестна, в расчёте = 0 (debt-payoff-planner)
+	PlannedMonthly   *float64   // зафиксированный через debt_fix_plan платёж — не путать с MonthlyPayment
+	TargetPayoffDate *time.Time // дата закрытия по зафиксированному плану
+	Currency         string     // валюта долга
+	PlanFixedAt      *time.Time // когда debt_fix_plan последний раз зафиксировал план (не трогается pay_debt)
+	PlanStartBalance *float64   // остаток долга на момент фиксации плана — база для debt_progress
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 }
 
 // Summary — сводка доходов/расходов за период, сгруппированная по валютам.

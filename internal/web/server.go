@@ -66,6 +66,10 @@ type Server struct {
 	ruleView RuleViewer
 	// windowEditor — правка длины окна (ADR-020); nil — маршруты отвечают 404.
 	windowEditor WindowEditor
+	// debtsSavings — карточка «Долги и сбережения» на главном экране; nil — маршрут отвечает 404.
+	debtsSavings DebtSavingsViewer
+	// debtEditor — добавить/изменить/удалить долг; nil — маршруты отвечают 404.
+	debtEditor DebtEditor
 }
 
 // New собирает сервер. Невалидный конфиг (в том числе слабый токен) — ошибка:
@@ -111,6 +115,7 @@ func New(cfg Config, p Planner, logger *slog.Logger) (*Server, error) {
 	s.registerTxRoutes(mux)
 	s.registerRuleRoutes(mux)
 	s.registerWindowRoutes(mux)
+	s.registerDebtsSavingsRoutes(mux)
 	files := http.FileServerFS(sub)
 	// Страница «Транзакции» (ADR-018): /transactions?focus=<id> отдаёт тот же HTML, фокус разбирает скрипт.
 	mux.HandleFunc("GET /transactions", func(w http.ResponseWriter, r *http.Request) {

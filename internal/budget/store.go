@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"simpleAI/internal/categories"
+	"simpleAI/internal/constants"
 )
 
 // Store предоставляет CRUD-операции для бюджетных данных.
@@ -374,22 +375,99 @@ func (s *Store) ListGoals(ctx context.Context) ([]Goal, error) {
 
 // --- Долги ---
 
-// AddDebt создаёт запись о долге.
+// ErrInvalidInterestRate — ставка долга вне диапазона 0..1 (AC-H1, invalid_rate).
+var ErrInvalidInterestRate = errors.New("interest rate must be between 0 and 1")
+
+// ErrDebtNotFound — долга с таким ID нет (или PayDebt/UpdateDebtRate/UpdateDebtPlan
+// не задели ни одной строки). Единая сигнатура для errors.Is, чтобы вызывающий код
+// (web, бот) отличал «не найдено» от инфраструктурной ошибки.
+var ErrDebtNotFound = errors.New("debt not found")
+
+// ErrInvalidDirection — Direction не "owe" и не "owed".
+var ErrInvalidDirection = errors.New("direction must be owe or owed")
+
+// ErrDebtAmountInvalid — сумма долга <= 0, выплачено < 0 или больше суммы долга,
+// либо отрицательный плановый платёж. Общий сигнал для всех числовых полей долга:
+// web-слой переводит его в 400 с конкретным текстом по месту (AddDebt/PatchDebt).
+var ErrDebtAmountInvalid = errors.New("invalid debt amount")
+
+// ErrDebtPatchEmpty — PatchDebt вызван без единого поля для изменения.
+var ErrDebtPatchEmpty = errors.New("patch debt: no fields to update")
+
+// AddDebt создаёт запись о долге. Currency по умолчанию "RUB" (как у основного cashflow),
+// если не задана явно — существующие вызовы без этого поля продолжают работать (AC-A2).
 func (s *Store) AddDebt(ctx context.Context, d Debt) error {
+	if d.InterestRate != nil && (*d.InterestRate < 0 || *d.InterestRate > 1) {
+		return ErrInvalidInterestRate
+	}
+	if d.Direction != "" && d.Direction != "owe" && d.Direction != "owed" {
+		return ErrInvalidDirection
+	}
+	if d.TotalAmount <= 0 {
+		return ErrDebtAmountInvalid
+	}
+	if d.MonthlyPayment != nil && *d.MonthlyPayment < 0 {
+		return ErrDebtAmountInvalid
+	}
 	if d.ID == uuid.Nil {
 		d.ID = uuid.New()
 	}
+	currency := d.Currency
+	if currency == "" {
+		currency = "RUB"
+	}
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO budget_debt (id, name, total_amount, paid_amount, monthly_payment, direction, counterparty, status, due_date)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-	`, d.ID, d.Name, d.TotalAmount, d.PaidAmount, d.MonthlyPayment, d.Direction, d.Counterparty, "active", d.DueDate)
+		INSERT INTO budget_debt (id, name, total_amount, paid_amount, monthly_payment, direction, counterparty, status, due_date, interest_rate, currency)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+	`, d.ID, d.Name, d.TotalAmount, d.PaidAmount, d.MonthlyPayment, d.Direction, d.Counterparty, "active", d.DueDate, d.InterestRate, currency)
 	if err != nil {
 		return fmt.Errorf("add debt: %w", err)
 	}
 	return nil
 }
 
-// PayDebt вносит платёж по долгу.
+// UpdateDebtPlan фиксирует план по долгу (action debt_fix_plan, FR5). Last-write-wins (AC-E3).
+// startBalance и now (= plan_fixed_at) — база для debt_progress: expected-balance считается
+// от них, а не от updated_at, который трогает и pay_debt (simpleAI-170 Phase 4).
+func (s *Store) UpdateDebtPlan(ctx context.Context, id uuid.UUID, monthly float64, targetPayoffDate time.Time, startBalance float64, now time.Time) error {
+	if monthly <= 0 {
+		return fmt.Errorf("planned monthly payment must be positive")
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE budget_debt
+		SET planned_monthly = $2, target_payoff_date = $3, updated_at = $4,
+		    plan_fixed_at = $4, plan_start_balance = $5
+		WHERE id = $1
+	`, id, monthly, targetPayoffDate, now, startBalance)
+	if err != nil {
+		return fmt.Errorf("update debt plan: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrDebtNotFound
+	}
+	return nil
+}
+
+// UpdateDebtRate задаёт/меняет месячную ставку долга (0..1).
+func (s *Store) UpdateDebtRate(ctx context.Context, id uuid.UUID, rate float64) error {
+	if rate < 0 || rate > 1 {
+		return ErrInvalidInterestRate
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE budget_debt
+		SET interest_rate = $2, updated_at = $3
+		WHERE id = $1
+	`, id, rate, time.Now().UTC())
+	if err != nil {
+		return fmt.Errorf("update debt rate: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrDebtNotFound
+	}
+	return nil
+}
+
+// PayDebt вносит платёж по долгу (уменьшает остаток).
 func (s *Store) PayDebt(ctx context.Context, id uuid.UUID, amount float64) error {
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE budget_debt
@@ -402,15 +480,53 @@ func (s *Store) PayDebt(ctx context.Context, id uuid.UUID, amount float64) error
 		return fmt.Errorf("pay debt: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("debt %s not found or already paid", id)
+		return ErrDebtNotFound
 	}
 	return nil
+}
+
+// DeleteDebt удаляет долг по ID.
+func (s *Store) DeleteDebt(ctx context.Context, id uuid.UUID) error {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM budget_debt WHERE id = $1`, id)
+	if err != nil {
+		return fmt.Errorf("delete debt: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrDebtNotFound
+	}
+	return nil
+}
+
+const debtColumns = `id, name, total_amount, paid_amount, monthly_payment, direction, counterparty, status, due_date,
+	       interest_rate, planned_monthly, target_payoff_date, currency, plan_fixed_at, plan_start_balance,
+	       created_at, updated_at`
+
+func scanDebt(row interface {
+	Scan(dest ...any) error
+}) (Debt, error) {
+	var d Debt
+	err := row.Scan(&d.ID, &d.Name, &d.TotalAmount, &d.PaidAmount, &d.MonthlyPayment, &d.Direction, &d.Counterparty, &d.Status, &d.DueDate,
+		&d.InterestRate, &d.PlannedMonthly, &d.TargetPayoffDate, &d.Currency, &d.PlanFixedAt, &d.PlanStartBalance,
+		&d.CreatedAt, &d.UpdatedAt)
+	return d, err
+}
+
+// GetDebt возвращает долг по ID.
+func (s *Store) GetDebt(ctx context.Context, id uuid.UUID) (*Debt, error) {
+	d, err := scanDebt(s.pool.QueryRow(ctx, `SELECT `+debtColumns+` FROM budget_debt WHERE id = $1`, id))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrDebtNotFound
+		}
+		return nil, fmt.Errorf("get debt %s: %w", id, err)
+	}
+	return &d, nil
 }
 
 // ListDebts возвращает все долги.
 func (s *Store) ListDebts(ctx context.Context) ([]Debt, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, name, total_amount, paid_amount, monthly_payment, direction, counterparty, status, due_date, created_at, updated_at
+		SELECT `+debtColumns+`
 		FROM budget_debt
 		ORDER BY status, created_at DESC
 	`)
@@ -421,13 +537,118 @@ func (s *Store) ListDebts(ctx context.Context) ([]Debt, error) {
 
 	var out []Debt
 	for rows.Next() {
-		var d Debt
-		if err := rows.Scan(&d.ID, &d.Name, &d.TotalAmount, &d.PaidAmount, &d.MonthlyPayment, &d.Direction, &d.Counterparty, &d.Status, &d.DueDate, &d.CreatedAt, &d.UpdatedAt); err != nil {
+		d, err := scanDebt(rows)
+		if err != nil {
 			return nil, fmt.Errorf("scan debt: %w", err)
 		}
 		out = append(out, d)
 	}
 	return out, rows.Err()
+}
+
+// DebtPatch — поля для частичного обновления долга (редактирование, коррекция
+// остатка, увеличение/уменьшение суммы). Нулевое значение (или nil у указателя)
+// означает «не менять», как у TransactionPatch.
+type DebtPatch struct {
+	Name           string
+	TotalAmount    *float64 // nil — не менять; иначе новая сумма долга целиком, должна быть > 0
+	PaidAmount     *float64 // ручная коррекция выплаченного/остатка; nil — не менять
+	Currency       string
+	Direction      string  // "owe" | "owed"
+	Counterparty   *string // nil — не менять, указатель на "" — очистить
+	InterestRate   *float64
+	MonthlyPayment *float64
+}
+
+// PatchDebt обновляет только переданные поля долга и возвращает обновлённую запись.
+// Читает текущую запись дважды (до и после UPDATE): до — чтобы проверить PaidAmount
+// против итоговой суммы долга, после — чтобы отдать действительно сохранённые данные.
+// Не в одной транзакции: при параллельном DeleteDebt между этими двумя чтениями
+// PatchDebt вернёт ErrDebtNotFound, хотя сам UPDATE уже прошёл — для одного
+// пользователя (как у этого стора) риск пренебрежимо мал.
+func (s *Store) PatchDebt(ctx context.Context, id uuid.UUID, p DebtPatch) (*Debt, error) {
+	if p.TotalAmount != nil && *p.TotalAmount <= 0 {
+		return nil, ErrDebtAmountInvalid
+	}
+	if p.PaidAmount != nil && *p.PaidAmount < 0 {
+		return nil, ErrDebtAmountInvalid
+	}
+	if p.Direction != "" && p.Direction != "owe" && p.Direction != "owed" {
+		return nil, ErrInvalidDirection
+	}
+	if p.InterestRate != nil && (*p.InterestRate < 0 || *p.InterestRate > 1) {
+		return nil, ErrInvalidInterestRate
+	}
+	if p.MonthlyPayment != nil && *p.MonthlyPayment < 0 {
+		return nil, ErrDebtAmountInvalid
+	}
+
+	// PaidAmount не может превышать итоговую сумму долга. Если TotalAmount в этом же
+	// патче не задаётся, итоговая сумма — текущая в БД: читаем её отдельно, только
+	// когда она действительно нужна для этой проверки (большинство патчей её не трогают).
+	finalTotal := 0.0
+	if p.TotalAmount != nil {
+		finalTotal = *p.TotalAmount
+	} else if p.PaidAmount != nil {
+		current, err := s.GetDebt(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		finalTotal = current.TotalAmount
+	}
+	if p.PaidAmount != nil && *p.PaidAmount > finalTotal {
+		return nil, ErrDebtAmountInvalid
+	}
+
+	var setClauses []string
+	var args []any
+	argN := 1
+	add := func(clause string, val any) {
+		setClauses = append(setClauses, fmt.Sprintf(clause, argN))
+		args = append(args, val)
+		argN++
+	}
+
+	if p.Name != "" {
+		add("name = $%d", p.Name)
+	}
+	if p.TotalAmount != nil {
+		add("total_amount = $%d", *p.TotalAmount)
+	}
+	if p.PaidAmount != nil {
+		add("paid_amount = $%d", *p.PaidAmount)
+	}
+	if p.Currency != "" {
+		add("currency = $%d", p.Currency)
+	}
+	if p.Direction != "" {
+		add("direction = $%d", p.Direction)
+	}
+	if p.Counterparty != nil {
+		add("counterparty = $%d", *p.Counterparty)
+	}
+	if p.InterestRate != nil {
+		add("interest_rate = $%d", *p.InterestRate)
+	}
+	if p.MonthlyPayment != nil {
+		add("monthly_payment = $%d", *p.MonthlyPayment)
+	}
+
+	if len(setClauses) == 0 {
+		return nil, ErrDebtPatchEmpty
+	}
+	add("updated_at = $%d", time.Now().UTC())
+
+	args = append(args, id)
+	query := fmt.Sprintf(`UPDATE budget_debt SET %s WHERE id = $%d`, strings.Join(setClauses, ", "), argN)
+	tag, err := s.pool.Exec(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("patch debt: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, ErrDebtNotFound
+	}
+	return s.GetDebt(ctx, id)
 }
 
 // --- Редактирование транзакций ---
@@ -845,6 +1066,81 @@ func (s *Store) GetForecastData(ctx context.Context, months int, rates map[strin
 		return nil, err
 	}
 	return AggregateForecast(rows, rates), nil
+}
+
+// EstimateMonthlyIncomeExpense возвращает усреднённый по месяцам доход и расход в рублях
+// за последние lookbackMonths ЗАВЕРШЁННЫХ месяцев (lookbackMonths<=0 — вся история).
+// Текущий (неполный) месяц всегда исключён — та же причина, что у GetMonthlyIncomeAvg:
+// неполный месяц занижает среднее. Расходы с категорией constants.BudgetDebtPaymentCategory
+// исключаются (FR7.1): они уже учтены отдельно через Σ min_payments в FreeCashflowThisMonth,
+// иначе платёж по долгу задвоился бы.
+// rates — map[currency]rate_to_RUB; строки с валютой без курса пропускаются.
+// Нет данных — 0, 0, false, nil (не ошибка).
+// hasData сообщает, были ли вообще транзакции в окне — отличает "доход 0" от "данных нет"
+// (AC-D8, no_cashflow_data).
+func (s *Store) EstimateMonthlyIncomeExpense(ctx context.Context, lookbackMonths int, rates map[string]float64) (income, expense float64, hasData bool, err error) {
+	args := []any{constants.BudgetDebtPaymentCategory}
+	fromClause := "AND t.transaction_date < date_trunc('month', NOW())"
+	if lookbackMonths > 0 {
+		fromClause += " AND t.transaction_date >= date_trunc('month', NOW()) - ($2 * INTERVAL '1 month')"
+		args = append(args, lookbackMonths)
+	}
+
+	query := fmt.Sprintf(`
+		SELECT t.type, t.currency, date_trunc('month', t.transaction_date) AS month, SUM(t.amount) AS total
+		FROM budget_transaction t
+		LEFT JOIN budget_category c ON c.id = t.category_id
+		WHERE COALESCE(c.name, '') != $1
+		%s
+		GROUP BY t.type, t.currency, month
+	`, fromClause)
+
+	rows, err := s.pool.Query(ctx, query, args...)
+	if err != nil {
+		return 0, 0, false, fmt.Errorf("estimate monthly income/expense: %w", err)
+	}
+	defer rows.Close()
+
+	incomeByMonth := map[time.Time]float64{}
+	expenseByMonth := map[time.Time]float64{}
+	for rows.Next() {
+		var typ, currency string
+		var month time.Time
+		var total float64
+		if err := rows.Scan(&typ, &currency, &month, &total); err != nil {
+			return 0, 0, false, fmt.Errorf("estimate monthly income/expense scan: %w", err)
+		}
+		rubRate, ok := rates[currency]
+		if !ok || rubRate == 0 {
+			continue
+		}
+		rub := total * rubRate
+		switch typ {
+		case "income":
+			incomeByMonth[month] += rub
+		case "expense":
+			expenseByMonth[month] += rub
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, 0, false, fmt.Errorf("estimate monthly income/expense rows: %w", err)
+	}
+
+	income = avgByMonth(incomeByMonth)
+	expense = avgByMonth(expenseByMonth)
+	hasData = len(incomeByMonth) > 0 || len(expenseByMonth) > 0
+	return income, expense, hasData, nil
+}
+
+func avgByMonth(byMonth map[time.Time]float64) float64 {
+	if len(byMonth) == 0 {
+		return 0
+	}
+	var sum float64
+	for _, v := range byMonth {
+		sum += v
+	}
+	return sum / float64(len(byMonth))
 }
 
 // GetMonthlyIncomeAvg возвращает среднемесячный доход в THB по завершённым прошлым месяцам.
