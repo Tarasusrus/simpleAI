@@ -558,6 +558,7 @@ type DebtPatch struct {
 	Counterparty   *string // nil — не менять, указатель на "" — очистить
 	InterestRate   *float64
 	MonthlyPayment *float64
+	DueDate        *time.Time
 }
 
 // PatchDebt обновляет только переданные поля долга и возвращает обновлённую запись.
@@ -632,6 +633,9 @@ func (s *Store) PatchDebt(ctx context.Context, id uuid.UUID, p DebtPatch) (*Debt
 	}
 	if p.MonthlyPayment != nil {
 		add("monthly_payment = $%d", *p.MonthlyPayment)
+	}
+	if p.DueDate != nil {
+		add("due_date = $%d", *p.DueDate)
 	}
 
 	if len(setClauses) == 0 {

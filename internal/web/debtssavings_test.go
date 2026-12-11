@@ -202,6 +202,9 @@ func (f *fakeDebtStore) PatchDebt(_ context.Context, id uuid.UUID, p budget.Debt
 	if p.MonthlyPayment != nil {
 		d.MonthlyPayment = p.MonthlyPayment
 	}
+	if p.DueDate != nil {
+		d.DueDate = p.DueDate
+	}
 	f.debts[id] = d
 	return &d, nil
 }
@@ -406,5 +409,110 @@ func TestDebtDetailText_PlanProgress(t *testing.T) {
 	noPlan := budget.Debt{TotalAmount: 10000, PaidAmount: 0}
 	if got := debtDetailText(noPlan, now); strings.Contains(got, "план") {
 		t.Errorf("detail = %q, want no plan-progress mention without a fixed plan", got)
+	}
+}
+
+// Без явного платежа и без даты возврата платёж — не выдумка, а помеченная оценка
+// («оценка на 5 лет, дата не указана»), чтобы не выглядеть как число, которое
+// пользователь сам задал (simpleAI: вопрос «как расчиталась жэта цифра»).
+func TestDebtDetailText_NoPaymentNoDueDate_IsMarkedEstimate(t *testing.T) {
+	now := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	d := budget.Debt{TotalAmount: 100000, PaidAmount: 0}
+	got := debtDetailText(d, now)
+	if !strings.Contains(got, "платёж ~1667/мес") {
+		t.Errorf("detail = %q, want 'платёж ~1667/мес' (100000/60)", got)
+	}
+	if !strings.Contains(got, "оценка на 5 лет") {
+		t.Errorf("detail = %q, want it marked as a 5-year estimate", got)
+	}
+}
+
+// С указанной датой возврата платёж считается от неё, а не от скрытого 5-летнего
+// допущения — это и есть ответ на «как мне указать дату возврата долга».
+func TestDebtDetailText_WithDueDate_UsesIt(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	due := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC) // 10 полных месяцев
+	d := budget.Debt{TotalAmount: 100000, PaidAmount: 0, DueDate: &due}
+	got := debtDetailText(d, now)
+	if !strings.Contains(got, "платёж ~10000/мес") {
+		t.Errorf("detail = %q, want 'платёж ~10000/мес' (100000/10)", got)
+	}
+	if !strings.Contains(got, "ноя 2026") {
+		t.Errorf("detail = %q, want due date mentioned", got)
+	}
+	if strings.Contains(got, "оценка на 5 лет") {
+		t.Errorf("detail = %q, should not fall back to the 5-year estimate when a due date is set", got)
+	}
+}
+
+// Явно заданный платёж/мес важнее и расчёта по дате, и 5-летней оценки.
+func TestDebtDetailText_ExplicitMonthlyPayment_WinsOverDueDate(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	due := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	monthly := 5000.0
+	d := budget.Debt{TotalAmount: 100000, PaidAmount: 0, DueDate: &due, MonthlyPayment: &monthly}
+	got := debtDetailText(d, now)
+	if !strings.Contains(got, "платёж 5000/мес") {
+		t.Errorf("detail = %q, want explicit monthlyPayment to win", got)
+	}
+}
+
+// POST /api/plan/debts с dueDate — долг сохраняется с датой возврата, видно через
+// GET .../debts/{id}.
+func TestDebtAdd_DueDate_RoundTrip(t *testing.T) {
+	store := newFakeDebtStore()
+	s := debtEditorServer(t, store)
+
+	rec := send(s, "POST", "/api/plan/debts", `{"name":"тест","totalAmount":1000,"dueDate":"2027-03-01"}`, goodToken)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("add: %d: %s", rec.Code, rec.Body.String())
+	}
+	var id uuid.UUID
+	for k := range store.debts {
+		id = k
+	}
+	rec = send(s, "GET", "/api/plan/debts/"+id.String(), "", goodToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("get: %d: %s", rec.Code, rec.Body.String())
+	}
+	var got DebtEditDTO
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if got.DueDate != "2027-03-01" {
+		t.Errorf("dueDate = %q, want 2027-03-01", got.DueDate)
+	}
+}
+
+// Некорректный формат даты — 400, а не 500/тихое игнорирование, и у add, и у patch.
+func TestDebtDueDate_InvalidFormat_Is400(t *testing.T) {
+	store := newFakeDebtStore()
+	s := debtEditorServer(t, store)
+
+	if rec := send(s, "POST", "/api/plan/debts", `{"name":"тест","totalAmount":1000,"dueDate":"not-a-date"}`, goodToken); rec.Code != http.StatusBadRequest {
+		t.Errorf("add с плохой датой: %d, ждали 400", rec.Code)
+	}
+
+	id := uuid.New()
+	store.debts[id] = budget.Debt{ID: id, Name: "д", TotalAmount: 1000, Status: "active"}
+	if rec := send(s, "PATCH", "/api/plan/debts/"+id.String(), `{"dueDate":"not-a-date"}`, goodToken); rec.Code != http.StatusBadRequest {
+		t.Errorf("patch с плохой датой: %d, ждали 400", rec.Code)
+	}
+}
+
+// PATCH с dueDate действительно меняет сохранённую дату.
+func TestDebtPatch_DueDate_Changes(t *testing.T) {
+	store := newFakeDebtStore()
+	s := debtEditorServer(t, store)
+	id := uuid.New()
+	store.debts[id] = budget.Debt{ID: id, Name: "д", TotalAmount: 1000, Status: "active"}
+
+	rec := send(s, "PATCH", "/api/plan/debts/"+id.String(), `{"dueDate":"2027-06-15"}`, goodToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%d: %s", rec.Code, rec.Body.String())
+	}
+	got := store.debts[id]
+	if got.DueDate == nil || got.DueDate.Format("2006-01-02") != "2027-06-15" {
+		t.Errorf("DueDate = %v, want 2027-06-15", got.DueDate)
 	}
 }
