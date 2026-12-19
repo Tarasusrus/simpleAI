@@ -106,38 +106,6 @@ export function monitorView(j, s, m, { box, line, el, content, table }) {
       thb([...today.values()].reduce((a, b) => a + b, 0)),
     );
     for (const [name, n] of today) line(root, name, thb(n));
-    if (j.AsOf >= t.dailyStart && j.AsOf < t.rentDate) {
-      const spent = (j.Entries || [])
-        .filter(
-          (e) =>
-            e.Kind === "expense" &&
-            e.Currency === "THB" &&
-            e.Date >= t.dailyStart &&
-            e.Date <= j.AsOf,
-        )
-        .reduce((a, e) => a + e.Minor, 0);
-      const elapsed =
-        1 +
-        Math.round((Date.parse(j.AsOf) - Date.parse(t.dailyStart)) / 86400000);
-      const room = elapsed * t.cautious - spent;
-      line(
-        root,
-        "Отдельный лимит с " + t.dailyStart + " до аренды",
-        thb(t.cautious) + " / день",
-      );
-      line(root, "Записано с начала периода", thb(spent));
-      line(
-        root,
-        room < 0 ? "Превышение за период" : "Остаток лимита по сегодня",
-        thb(Math.abs(room)),
-      ).classList.add(room < 0 ? "bad" : "good");
-      root.append(
-        el(
-          "small",
-          "Этот лимит действует при сохранении оценочного остатка наличных. Он не добавляется к месячному бюджету.",
-        ),
-      );
-    }
     if (j.AsOf > t.asOf)
       root.append(
         el(
