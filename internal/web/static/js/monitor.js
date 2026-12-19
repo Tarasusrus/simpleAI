@@ -26,7 +26,7 @@ export function spending(j, s) {
     days = new Date(
       Date.UTC(+month.slice(0, 4), +month.slice(5), 0),
     ).getUTCDate();
-  const left = t.budget - total - reserved;
+  const left = month < t.start ? null : t.budget - total - reserved;
   const daily = Math.floor(Math.max(0, left) / (days - day + 1) / 100);
   return {
     total,
@@ -44,6 +44,10 @@ export function spending(j, s) {
 export function headline(j, s) {
   if (!s?.limits || !s.tactics) return "Открыть аналитику журнала";
   const v = spending(j, s);
+  if (v.left === null)
+    return (
+      v.month + " · расходы " + thb(v.total) + " · бюджет с " + s.tactics.start
+    );
   return (
     v.month +
     " · " +
@@ -91,12 +95,17 @@ export function monitorView(j, s, m, { box, line, el, content, table }) {
           (v.rentFound ? " Аренда определена по сумме в категории жилья." : ""),
       ),
     );
-    if (v.left >= 0)
-      line(
-        root,
-        "По бюджету до конца месяца, включая сегодня",
-        thb(v.daily * 100) + " / день",
-      );
+    const today = new Map();
+    for (const e of j.Entries || []) {
+      if (e.Date === j.AsOf && e.Kind === "expense" && e.Currency === "THB")
+        today.set(e.Category, (today.get(e.Category) || 0) + e.Minor);
+    }
+    line(
+      root,
+      "Сегодня по журналу",
+      thb([...today.values()].reduce((a, b) => a + b, 0)),
+    );
+    for (const [name, n] of today) line(root, name, thb(n));
     if (j.AsOf >= t.dailyStart && j.AsOf < t.rentDate) {
       const spent = (j.Entries || [])
         .filter(
@@ -140,11 +149,19 @@ export function monitorView(j, s, m, { box, line, el, content, table }) {
         ),
       );
     const categories = box(content, "План и факт · " + v.month);
+    if (v.left === null)
+      categories.append(
+        el("small", "Факт за месяц. Бюджет начнёт действовать с " + t.start),
+      );
     s.limits.forEach(([name, budget], i) => {
       const n = v.used[i],
-        over = n > budget;
+        over = v.left !== null && n > budget;
+      if (v.left === null) {
+        line(categories, name, thb(n));
+        return;
+      }
       line(categories, name, thb(n) + " / " + thb(budget)).classList.add(
-        over ? "bad" : "",
+        over ? "bad" : "normal",
       );
       const bar = el("progress");
       bar.max = budget;
@@ -179,7 +196,7 @@ export function monitorView(j, s, m, { box, line, el, content, table }) {
         dates,
         d + " · " + k + (distance < 0 ? " · дата прошла" : ""),
         n ? format.format(n / 100) + " " + u : "Уточнить",
-      ).classList.add(distance <= 3 ? "bad" : "");
+      ).classList.add(distance >= 0 && distance <= 3 ? "soon" : "normal");
     }
     dates.append(
       el(

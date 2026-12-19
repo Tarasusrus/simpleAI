@@ -40,3 +40,12 @@ test("missing rent is reserved but not reported as paid", () => {
   assert.equal(v.left, -1200);
   assert.equal(v.daily, 0);
 });
+test("future budget does not flag current expenses", () => {
+  const s = { ...snapshot, tactics: { ...snapshot.tactics, start: "2026-02" } };
+  const journal = {
+    AsOf: "2026-01-06",
+    Entries: [{ ...expense, Minor: 20000 }],
+  };
+  assert.equal(spending(journal, s).left, null);
+  assert.equal(spending({ ...journal, AsOf: "2026-02-06" }, s).left, 6000);
+});

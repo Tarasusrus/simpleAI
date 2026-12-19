@@ -78,7 +78,7 @@ function bridge(s, asOf) {
   wrap.append(
     el(
       "small",
-      "Лимит семьи на " + days + " дн. с учётом платежей, подписок и аренды",
+      "Сценарий на " + days + " дн. с учётом платежей, подписок и аренды",
     ),
     out,
     c,
@@ -86,6 +86,16 @@ function bridge(s, asOf) {
   const fx = field(c, "₽ за бат", s.fx / 100),
     local = field(c, "Все доступные баты, ฿", s.baht / 100),
     rent = field(c, "Ближайшая аренда, ฿", t.rent / 100),
+    planned = field(
+      c,
+      "Дополнительные платежи по плану, ฿",
+      (s.events || [])
+        .filter(
+          ([date, , , cur]) =>
+            cur === "THB" && date >= asOf && date < t.rentDate,
+        )
+        .reduce((sum, e) => sum + e[2], 0) / 100,
+    ),
     other = field(c, "Другие обязательства, ₽", 0);
   const rub =
     s.cash -
@@ -100,14 +110,15 @@ function bridge(s, asOf) {
     }
     const remaining =
       Math.floor((rub - Math.round(val(other) * 100)) / val(fx)) +
-      Math.round((val(local) - val(rent)) * 100);
+      Math.round((val(local) - val(rent) - val(planned)) * 100);
     const limit = Math.floor(remaining / 100 / days);
     out.append(
       el(
         "strong",
         remaining < 0
           ? "Не хватает " + cash(-remaining, "THB")
-          : nf.format(limit) +
+          : "В среднем, без дневного лимита · " +
+              nf.format(limit) +
               " ฿ в день · " +
               nf.format(limit * 7) +
               " ฿ в неделю",
