@@ -11,10 +11,12 @@ import (
 
 	"github.com/google/uuid"
 
+	"simpleAI/internal/analytics"
 	"simpleAI/internal/botlimits"
 	"simpleAI/internal/budget"
 	"simpleAI/internal/categories"
 	"simpleAI/internal/plugin"
+	"simpleAI/internal/txedit"
 )
 
 // BudgetSkill управляет личными финансами: транзакции, сводка, цели, долги.
@@ -162,7 +164,7 @@ func (s *BudgetSkill) Manifest() plugin.Manifest {
 		Description: "Personal finance TRACKER: record COMPLETED expenses/income (past tense: 'купил', 'потратил', 'заплатил', 'получил'), get spending summaries, manage savings goals, debts, and recurring payments. " +
 			"Use when user RECORDS a transaction or asks to SHOW data (summary, list, forecast, debt status). " +
 			"action='summary' shows aggregate totals for a period. Pass transaction_type='income' when user asks ONLY about income ('покажи доходы за <период>', 'сколько я заработал'); pass transaction_type='expense' when user asks ONLY about expenses ('покажи траты / расходы за <период>'); omit transaction_type for a general overview ('итоги за <период>', 'сводка'). " +
-			"action='list_transactions' shows individual transaction entries; pass transaction_type='income' or 'expense' when the user explicitly asks to LIST income or expense entries ('перечисли все доходы за апрель'). " +
+			"action='analytics' returns 12 calendar months of journal totals in minor units by currency and category without bank balances. action='list_transactions' shows individual transaction entries; pass transaction_type='income' or 'expense' when the user explicitly asks to LIST income or expense entries ('перечисли все доходы за апрель'). " +
 			"Do NOT use for purchase advice / affordability questions / planning a future purchase ('планирую купить', 'хочу купить', 'стоит ли', 'можем ли позволить', 'хватит ли денег') — use the advisor skill for those. " +
 			"Do NOT use for free-form spending analysis / anomalies / trends / savings advice ('проанализируй траты', 'найди аномалии', 'обзор трат', 'дай советы по экономии') — use advisor.analyze. " +
 			"action='add_planned_expense' records a FUTURE planned one-off expense the user wants to set aside ('запланируй трату X на Y', 'будет трата X', 'отложи X на Z', 'плановая трата X') — it is NOT a completed transaction. " +
@@ -186,7 +188,7 @@ func (s *BudgetSkill) Manifest() plugin.Manifest {
 				"properties": map[string]any{
 					"action": map[string]any{
 						"type":        "string",
-						"description": "Action to perform: add_expense, add_income, summary, list_transactions, edit_transaction, add_goal, update_goal, goal_status, add_debt, pay_debt, debt_status, debt_plan, debt_fix_plan, debt_progress, set_reminder, get_reminder, add_recurring, list_recurring, disable_recurring, forecast, add_planned_expense, set_share_limit, clear_share_limit, set_rate, clear_rate, rate_status",
+						"description": "Action to perform: add_expense, add_income, summary, analytics, list_transactions, edit_transaction, add_goal, update_goal, goal_status, add_debt, pay_debt, debt_status, debt_plan, debt_fix_plan, debt_progress, set_reminder, get_reminder, add_recurring, list_recurring, disable_recurring, forecast, add_planned_expense, set_share_limit, clear_share_limit, set_rate, clear_rate, rate_status",
 					},
 					"amount": map[string]any{
 						"type":        "number",
@@ -381,6 +383,16 @@ func (s *BudgetSkill) Run(ctx context.Context, input string) (string, error) {
 		return s.addTransaction(ctx, req, "income")
 	case "summary":
 		return s.summary(ctx, req)
+	case "analytics":
+		if s.store == nil {
+			return "", fmt.Errorf("journal unavailable")
+		}
+		report, err := analytics.Build(ctx, txedit.NewService(s.store, nil), analytics.Today(), false)
+		if err != nil {
+			return "", err
+		}
+		data, err := json.Marshal(report)
+		return string(data), err
 	case "list_transactions":
 		return s.listTransactions(ctx, req)
 	case "edit_transaction":
