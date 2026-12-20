@@ -24,6 +24,14 @@ button.add.on{background:var(--acc);color:#fff}
 .win-edit{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;margin-top:4px}
 .win-edit .x{margin-left:0;background:none;border:0;padding:0;min-height:0;font:inherit;font-size:13px;color:var(--acc);font-weight:500}
 .win-edit input{width:auto}
+.dates-fold{margin:10px 0 14px;font-size:13px;color:var(--mut)}
+.dates-fold summary{display:flex;justify-content:space-between;align-items:center;gap:8px;cursor:pointer;list-style:none;min-height:30px}
+.dates-fold summary::-webkit-details-marker{display:none}
+.dates-fold b{color:var(--ink)}
+.dates-fold .toggle-dates{color:var(--acc);font-weight:600;white-space:nowrap}
+.dates-fold .toggle-dates:after{content:" ▾"}
+.dates-fold[open] .toggle-dates:after{content:" ▴"}
+.dates-fold .win-edit{padding:10px;background:var(--card);border-radius:10px}
 .fi.hide{display:none!important}
 .f{display:none}.f.on{display:block}.f.fx.on{display:flex}
 .rep{display:none;gap:8px;align-items:center;flex-wrap:wrap;font-size:14px;color:var(--mut);margin-top:10px}.rep.on{display:flex}
