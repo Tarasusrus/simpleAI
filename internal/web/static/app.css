@@ -91,6 +91,11 @@ td.c{cursor:pointer;text-decoration:underline dotted}.sc{overflow-x:auto}
 :root{--overbg:#fdecea;--warn:#8a5200;--okbar:#0f6b5c}
 @media(prefers-color-scheme:dark){:root{--overbg:#271d1d;--warn:#f1c36b;--okbar:#4cc3a9}}
 .kpi .s.note{margin-top:8px;line-height:1.5}
+.kpi.main .explain{margin-top:10px;font-size:13px}
+.kpi.main .explain summary{cursor:pointer;font-weight:600}
+.kpi.main .breakline{display:flex;justify-content:space-between;gap:8px;margin:7px 0}
+.kpi.main .breakline b{white-space:nowrap}
+.kpi.main .breakline.total{border-top:1px solid #ffffff66;padding-top:6px}
 h2 .rt{margin-left:auto;text-transform:none;letter-spacing:0;font-weight:500;font-size:12px}
 .it.lim{grid-template-columns:minmax(min-content,1fr) auto;gap:8px 10px;cursor:pointer;padding:12px 14px;background:var(--card)}
 .it.lim:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}

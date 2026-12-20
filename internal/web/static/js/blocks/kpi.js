@@ -5,6 +5,24 @@ function card(cls, k, v, s) {
   return h('div', { class: 'kpi ' + cls }, h('div', { class: 'k' }, k), h('div', { class: 'v' }, v), s ? h('div', { class: 's' }, s) : null);
 }
 
+const periodEnd = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', timeZone: 'UTC' });
+
+function explain(k, cur) {
+  const entry = (label, amount, total = false) =>
+    h('div', { class: total ? 'breakline total' : 'breakline' },
+      h('span', null, label), h('b', null, (!total && amount > 0 ? '+' : '') + money(amount, cur)));
+  return h('details', { class: 'explain' },
+    h('summary', null, 'Как посчитано'),
+    entry('Поступило', k.received),
+    entry('Ожидается', k.expectedIncome),
+    entry('Перенос из прошлого окна', k.carry),
+    entry('Плановые платежи', -k.payments),
+    entry('Потрачено', -k.spent),
+    entry('Резерв', -k.reserve),
+    entry('Остатки лимитов', -k.limitHold),
+    entry('Итого', k.canSpend, true));
+}
+
 // Главное число и три вспомогательных. Все суммы уже посчитаны сервером.
 export function render(view, cur) {
   const k = view.kpi;
@@ -12,23 +30,29 @@ export function render(view, cur) {
   const short = k.canSpend < 0;
   // Окно, которое уже закончилось, «до конца» не тратят: это итог окна.
   const closed = view.state === 'ended' || view.state === 'between';
-  const upcoming = view.state === 'upcoming';
+  const current = view.state === 'current';
+  const end = current ? periodEnd.format(new Date(view.window.end + 'T00:00:00Z')) : '';
   // С лимитами в герое только свободное вне лимитов (ADR-011): деньги в лимитах уже вычтены.
   const limited = (view.limits || []).length > 0;
   const title = closed
     ? (short ? 'Итог окна: перерасход' : 'Итог окна: остаток')
-    : upcoming
-      ? (short ? 'В будущем окне не хватит' : 'Можно будет потратить в окне')
-      : (short ? 'Не хватает до конца окна' : (limited ? 'Свободно до конца окна' : 'Можно тратить до конца окна'));
+    : current
+      ? (short ? 'Не хватает до ' : 'Свободно до ') + end + ' включительно'
+      : (short ? 'В будущем окне не хватит' : 'Можно будет потратить в окне');
   const main = card('main',
     title,
     money(short ? -k.canSpend : k.canSpend, cur),
     closed ? 'добавь поступление — откроется новое окно'
+    : current ? 'Платежи после ' + end + ' не вычтены'
     : (k.perDay != null && view.window)
       ? money(k.perDay, cur) + ' в день · ' + view.window.daysLeft + ' ' + plural(view.window.daysLeft, 'день', 'дня', 'дней')
       : (short ? (k.limitsExceedFree ? 'лимиты откладывают больше, чем было свободно' : 'платежи и траты больше поступлений') : ''));
-  if (k.unplannedSpent > 0 && !closed) main.append(h('div', { class: 's note' }, 'В том числе ' + money(k.unplannedSpent, cur) + ' потрачено вне плана'));
-  if (limited && !closed && !short) main.append(h('div', { class: 's note' }, 'свободные деньги вне лимитов: можно тратить на что угодно'));
+  if (current) {
+    main.append(explain(k, cur));
+  } else if (!closed) {
+    if (k.unplannedSpent > 0) main.append(h('div', { class: 's note' }, 'В том числе ' + money(k.unplannedSpent, cur) + ' потрачено вне плана'));
+    if (limited && !short) main.append(h('div', { class: 's note' }, 'свободные деньги вне лимитов: можно тратить на что угодно'));
+  }
   const income = card('', 'Поступления', money(k.received + k.expectedIncome, cur),
     (k.expectedIncome > 0 ? 'из них ожидается ' + money(k.expectedIncome, cur) : 'получено') + carryNote(k, cur));
   const out = card('', 'Платежи и траты', money(k.payments + k.spent, cur),
