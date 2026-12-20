@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"simpleAI/internal/categories"
@@ -394,6 +395,20 @@ var ErrDebtAmountInvalid = errors.New("invalid debt amount")
 // ErrDebtPatchEmpty — PatchDebt вызван без единого поля для изменения.
 var ErrDebtPatchEmpty = errors.New("patch debt: no fields to update")
 
+// ErrDebtRepaymentRuleConflict означает, что правило исчезло или уже связано с другим долгом.
+var ErrDebtRepaymentRuleConflict = errors.New("invalid or already linked debt repayment rule")
+
+func debtWriteError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		switch pgErr.ConstraintName {
+		case "budget_debt_repayment_rule_fk", "budget_debt_repayment_rule_unique", "budget_debt_repayment_rule_direction":
+			return ErrDebtRepaymentRuleConflict
+		}
+	}
+	return err
+}
+
 // AddDebt создаёт запись о долге. Currency по умолчанию "RUB" (как у основного cashflow),
 // если не задана явно — существующие вызовы без этого поля продолжают работать (AC-A2).
 func (s *Store) AddDebt(ctx context.Context, d Debt) error {
@@ -417,11 +432,11 @@ func (s *Store) AddDebt(ctx context.Context, d Debt) error {
 		currency = "RUB"
 	}
 	_, err := s.pool.Exec(ctx, `
-		INSERT INTO budget_debt (id, name, total_amount, paid_amount, monthly_payment, direction, counterparty, status, due_date, interest_rate, currency)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-	`, d.ID, d.Name, d.TotalAmount, d.PaidAmount, d.MonthlyPayment, d.Direction, d.Counterparty, "active", d.DueDate, d.InterestRate, currency)
+		INSERT INTO budget_debt (id, name, total_amount, paid_amount, monthly_payment, direction, counterparty, status, due_date, interest_rate, currency, repayment_rule_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+	`, d.ID, d.Name, d.TotalAmount, d.PaidAmount, d.MonthlyPayment, d.Direction, d.Counterparty, "active", d.DueDate, d.InterestRate, currency, d.RepaymentRuleID)
 	if err != nil {
-		return fmt.Errorf("add debt: %w", err)
+		return fmt.Errorf("add debt: %w", debtWriteError(err))
 	}
 	return nil
 }
@@ -499,7 +514,7 @@ func (s *Store) DeleteDebt(ctx context.Context, id uuid.UUID) error {
 
 const debtColumns = `id, name, total_amount, paid_amount, monthly_payment, direction, counterparty, status, due_date,
 	       interest_rate, planned_monthly, target_payoff_date, currency, plan_fixed_at, plan_start_balance,
-	       created_at, updated_at`
+	       created_at, updated_at, repayment_rule_id`
 
 func scanDebt(row interface {
 	Scan(dest ...any) error
@@ -507,7 +522,7 @@ func scanDebt(row interface {
 	var d Debt
 	err := row.Scan(&d.ID, &d.Name, &d.TotalAmount, &d.PaidAmount, &d.MonthlyPayment, &d.Direction, &d.Counterparty, &d.Status, &d.DueDate,
 		&d.InterestRate, &d.PlannedMonthly, &d.TargetPayoffDate, &d.Currency, &d.PlanFixedAt, &d.PlanStartBalance,
-		&d.CreatedAt, &d.UpdatedAt)
+		&d.CreatedAt, &d.UpdatedAt, &d.RepaymentRuleID)
 	return d, err
 }
 
@@ -550,15 +565,16 @@ func (s *Store) ListDebts(ctx context.Context) ([]Debt, error) {
 // остатка, увеличение/уменьшение суммы). Нулевое значение (или nil у указателя)
 // означает «не менять», как у TransactionPatch.
 type DebtPatch struct {
-	Name           string
-	TotalAmount    *float64 // nil — не менять; иначе новая сумма долга целиком, должна быть > 0
-	PaidAmount     *float64 // ручная коррекция выплаченного/остатка; nil — не менять
-	Currency       string
-	Direction      string  // "owe" | "owed"
-	Counterparty   *string // nil — не менять, указатель на "" — очистить
-	InterestRate   *float64
-	MonthlyPayment *float64
-	DueDate        *time.Time
+	RepaymentRuleID *uuid.UUID // nil — не менять; uuid.Nil — отвязать
+	Name            string
+	TotalAmount     *float64 // nil — не менять; иначе новая сумма долга целиком, должна быть > 0
+	PaidAmount      *float64 // ручная коррекция выплаченного/остатка; nil — не менять
+	Currency        string
+	Direction       string  // "owe" | "owed"
+	Counterparty    *string // nil — не менять, указатель на "" — очистить
+	InterestRate    *float64
+	MonthlyPayment  *float64
+	DueDate         *time.Time
 }
 
 // PatchDebt обновляет только переданные поля долга и возвращает обновлённую запись.
@@ -638,6 +654,14 @@ func (s *Store) PatchDebt(ctx context.Context, id uuid.UUID, p DebtPatch) (*Debt
 		add("due_date = $%d", *p.DueDate)
 	}
 
+	if p.RepaymentRuleID != nil {
+		var value any
+		if *p.RepaymentRuleID != uuid.Nil {
+			value = *p.RepaymentRuleID
+		}
+		add("repayment_rule_id = $%d", value)
+	}
+
 	if len(setClauses) == 0 {
 		return nil, ErrDebtPatchEmpty
 	}
@@ -647,7 +671,7 @@ func (s *Store) PatchDebt(ctx context.Context, id uuid.UUID, p DebtPatch) (*Debt
 	query := fmt.Sprintf(`UPDATE budget_debt SET %s WHERE id = $%d`, strings.Join(setClauses, ", "), argN)
 	tag, err := s.pool.Exec(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("patch debt: %w", err)
+		return nil, fmt.Errorf("patch debt: %w", debtWriteError(err))
 	}
 	if tag.RowsAffected() == 0 {
 		return nil, ErrDebtNotFound

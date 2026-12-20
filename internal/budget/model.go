@@ -115,6 +115,7 @@ type Goal struct {
 
 // Debt — долг или кредит.
 type Debt struct {
+	RepaymentRuleID  *uuid.UUID // optional existing spending schedule; no new payment is created
 	ID               uuid.UUID
 	Name             string
 	TotalAmount      float64

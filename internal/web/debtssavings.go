@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"simpleAI/internal/budget"
+	"simpleAI/internal/plan"
 
 	"github.com/google/uuid"
 )
@@ -62,8 +63,9 @@ type DebtSavingsItemDTO struct {
 	Currency string `json:"currency"`
 	// Amount — остаток долга (TotalAmount-PaidAmount) либо накоплено (CurrentAmount).
 	Amount float64 `json:"amount"`
-	// Total — исходная сумма долга либо целевая сумма накопления.
-	Total int `json:"total"`
+	// Total — исходная сумма долга либо целевая сумма накопления, с копейками:
+	// клиент считает «погашено» как Total-Amount, и округлённый Total давал минус.
+	Total float64 `json:"total"`
 	// PercentDone — ширина полосы: % выплачено (долг) или % накоплено (цель), 0..100.
 	PercentDone int    `json:"percentDone"`
 	Detail      string `json:"detail"`
@@ -88,12 +90,19 @@ func (s *Server) debtsSavingsSnapshot(ctx context.Context) (DebtSavingsDTO, erro
 	}
 
 	now := time.Now().UTC()
+	rules := s.linkedRepaymentRules(ctx, debts)
 	out := DebtSavingsDTO{Items: make([]DebtSavingsItemDTO, 0, len(debts)+len(goals))}
 	for _, d := range debts {
 		if d.Status != "active" || d.Direction != "owe" {
 			continue
 		}
-		out.Items = append(out.Items, debtItemDTO(d, now))
+		var rule *plan.RuleRow
+		if d.RepaymentRuleID != nil {
+			if r, ok := rules[d.RepaymentRuleID.String()]; ok {
+				rule = &r
+			}
+		}
+		out.Items = append(out.Items, debtItemDTO(d, rule, now))
 	}
 	for _, g := range goals {
 		if g.Status != "active" {
@@ -102,6 +111,31 @@ func (s *Server) debtsSavingsSnapshot(ctx context.Context) (DebtSavingsDTO, erro
 		out.Items = append(out.Items, goalItemDTO(g, now))
 	}
 	return out, nil
+}
+
+// linkedRepaymentRules — графики, связанные с активными долгами, по id. Подпись карточки
+// без них просто вернётся к прежнему тексту, поэтому ошибка не роняет снимок, а пишется в лог.
+func (s *Server) linkedRepaymentRules(ctx context.Context, debts []budget.Debt) map[string]plan.RuleRow {
+	need := false
+	for _, d := range debts {
+		if d.RepaymentRuleID != nil && d.Status == "active" && d.Direction == "owe" {
+			need = true
+			break
+		}
+	}
+	if !need || s.ruleView == nil {
+		return nil
+	}
+	rows, err := s.ruleView.ListRules(ctx, plan.CurRUB)
+	if err != nil {
+		s.logger.Warn("debts/savings: linked repayment rules", "err", err)
+		return nil
+	}
+	out := make(map[string]plan.RuleRow, len(rows))
+	for _, r := range rows {
+		out[r.ID] = r
+	}
+	return out
 }
 
 // respondDebtsSavings отдаёт свежий снимок карточки с заданным статусом (200 у списка
@@ -130,13 +164,14 @@ func (s *Server) handleDebtsSavings(w http.ResponseWriter, r *http.Request) {
 // add_debt в боте) — остальное необязательно, чтобы добавить долг можно было
 // «легко и непринуждённо», без заполнения всех полей сразу.
 type debtAddBody struct {
-	Name           string   `json:"name"`
-	TotalAmount    float64  `json:"totalAmount"`
-	Currency       string   `json:"currency"`
-	Direction      string   `json:"direction"` // "owe" | "owed", пусто — owe
-	Counterparty   string   `json:"counterparty"`
-	InterestRate   *float64 `json:"interestRate"`
-	MonthlyPayment *float64 `json:"monthlyPayment"`
+	RepaymentRuleID string   `json:"repaymentRuleId"`
+	Name            string   `json:"name"`
+	TotalAmount     float64  `json:"totalAmount"`
+	Currency        string   `json:"currency"`
+	Direction       string   `json:"direction"` // "owe" | "owed", пусто — owe
+	Counterparty    string   `json:"counterparty"`
+	InterestRate    *float64 `json:"interestRate"`
+	MonthlyPayment  *float64 `json:"monthlyPayment"`
 	// DueDate — дата возврата долга, "YYYY-MM-DD"; пусто — не указана.
 	DueDate string `json:"dueDate"`
 }
@@ -177,6 +212,13 @@ func (s *Server) handleDebtAdd(w http.ResponseWriter, r *http.Request) {
 	if d.Direction == "" {
 		d.Direction = "owe"
 	}
+	if strings.TrimSpace(b.RepaymentRuleID) != "" {
+		ruleID, ok := s.debtRepaymentRule(w, r, b.RepaymentRuleID)
+		if !ok {
+			return
+		}
+		d.RepaymentRuleID = &ruleID
+	}
 	if err := s.debtEditor.AddDebt(r.Context(), d); err != nil {
 		s.writeDebtError(w, err)
 		return
@@ -188,15 +230,16 @@ func (s *Server) handleDebtAdd(w http.ResponseWriter, r *http.Request) {
 // DebtEditDTO — долг для формы «изменить»: исходные поля, не отображаемые проекции
 // (в отличие от DebtSavingsItemDTO, где Amount/Total/PercentDone уже посчитаны).
 type DebtEditDTO struct {
-	ID             string   `json:"id"`
-	Name           string   `json:"name"`
-	TotalAmount    float64  `json:"totalAmount"`
-	PaidAmount     float64  `json:"paidAmount"`
-	Currency       string   `json:"currency"`
-	Direction      string   `json:"direction"`
-	Counterparty   string   `json:"counterparty"`
-	InterestRate   *float64 `json:"interestRate"`
-	MonthlyPayment *float64 `json:"monthlyPayment"`
+	RepaymentRuleID *uuid.UUID `json:"repaymentRuleId,omitempty"`
+	ID              string     `json:"id"`
+	Name            string     `json:"name"`
+	TotalAmount     float64    `json:"totalAmount"`
+	PaidAmount      float64    `json:"paidAmount"`
+	Currency        string     `json:"currency"`
+	Direction       string     `json:"direction"`
+	Counterparty    string     `json:"counterparty"`
+	InterestRate    *float64   `json:"interestRate"`
+	MonthlyPayment  *float64   `json:"monthlyPayment"`
 	// DueDate — "YYYY-MM-DD", пусто — не указана.
 	DueDate string `json:"dueDate"`
 }
@@ -209,7 +252,7 @@ func debtEditDTO(d budget.Debt) DebtEditDTO {
 	return DebtEditDTO{
 		ID: d.ID.String(), Name: d.Name, TotalAmount: d.TotalAmount, PaidAmount: d.PaidAmount,
 		Currency: d.Currency, Direction: d.Direction, Counterparty: d.Counterparty,
-		InterestRate: d.InterestRate, MonthlyPayment: d.MonthlyPayment, DueDate: dueDate,
+		InterestRate: d.InterestRate, MonthlyPayment: d.MonthlyPayment, DueDate: dueDate, RepaymentRuleID: d.RepaymentRuleID,
 	}
 }
 
@@ -250,14 +293,16 @@ func (s *Server) handleDebtGet(w http.ResponseWriter, r *http.Request) {
 // поля — не меняем (как у TransactionPatch/DebtPatch). totalAmount и paidAmount —
 // это и есть «увеличить/уменьшить/скорректировать»: шлём новое значение целиком.
 type debtPatchBody struct {
-	Name           *string  `json:"name"`
-	TotalAmount    *float64 `json:"totalAmount"`
-	PaidAmount     *float64 `json:"paidAmount"`
-	Currency       *string  `json:"currency"`
-	Direction      *string  `json:"direction"`
-	Counterparty   *string  `json:"counterparty"`
-	InterestRate   *float64 `json:"interestRate"`
-	MonthlyPayment *float64 `json:"monthlyPayment"`
+	// Missing leaves the link alone; an empty string explicitly removes it.
+	RepaymentRuleID *string  `json:"repaymentRuleId"`
+	Name            *string  `json:"name"`
+	TotalAmount     *float64 `json:"totalAmount"`
+	PaidAmount      *float64 `json:"paidAmount"`
+	Currency        *string  `json:"currency"`
+	Direction       *string  `json:"direction"`
+	Counterparty    *string  `json:"counterparty"`
+	InterestRate    *float64 `json:"interestRate"`
+	MonthlyPayment  *float64 `json:"monthlyPayment"`
 	// DueDate — nil: не менять; указатель на "YYYY-MM-DD": установить эту дату.
 	// Указатель на "" пока не очищает дату (нет сигнала «очистить» в PatchDebt) —
 	// как и у InterestRate/MonthlyPayment.
@@ -310,6 +355,21 @@ func (s *Server) handleDebtPatch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Дата возврата: укажи в формате ГГГГ-ММ-ДД.")
 		return
 	}
+	if b.RepaymentRuleID != nil {
+		// Форма может вернуть текущую связь вместе с другими полями: график на паузе или
+		// закончившийся связь сохраняет, поэтому её же id не проверяем на «действующий».
+		if same, ok := s.sameRepaymentRule(w, r, id, *b.RepaymentRuleID); !ok {
+			return
+		} else if same != nil {
+			p.RepaymentRuleID = same
+		} else {
+			ruleID, ok := s.debtRepaymentRule(w, r, *b.RepaymentRuleID)
+			if !ok {
+				return
+			}
+			p.RepaymentRuleID = &ruleID
+		}
+	}
 	if _, err := s.debtEditor.PatchDebt(r.Context(), id, p); err != nil {
 		s.writeDebtError(w, err)
 		return
@@ -337,9 +397,59 @@ func (s *Server) handleDebtDelete(w http.ResponseWriter, r *http.Request) {
 	s.respondDebtsSavings(w, r, http.StatusOK)
 }
 
+// debtRepaymentRule uses the existing rule viewer, already scoped to the chats
+// available to this plan. Next incorporates the series end date and skipped terms.
+func (s *Server) debtRepaymentRule(w http.ResponseWriter, r *http.Request, raw string) (uuid.UUID, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return uuid.Nil, true
+	}
+	id, err := uuid.Parse(raw)
+	if err != nil || id == uuid.Nil {
+		writeError(w, http.StatusBadRequest, "Некорректный id регулярного платежа.")
+		return uuid.Nil, false
+	}
+	if s.ruleView == nil {
+		writeError(w, http.StatusServiceUnavailable, "Проверка регулярных платежей недоступна.")
+		return uuid.Nil, false
+	}
+	rules, err := s.ruleView.ListRules(r.Context(), plan.CurRUB)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "Не удалось проверить регулярный платёж.")
+		return uuid.Nil, false
+	}
+	for _, rule := range rules {
+		if rule.ID == id.String() && rule.Kind == plan.KindPayment && !rule.Invalid && !rule.Paused && rule.Next != nil {
+			return id, true
+		}
+	}
+	writeError(w, http.StatusBadRequest, "Нужен действующий регулярный расход из этого плана.")
+	return uuid.Nil, false
+}
+
+// sameRepaymentRule — id из запроса совпадает с уже сохранённой связью долга: тогда его
+// и возвращает. nil — связь другая или её нет (проверять как новую).
+func (s *Server) sameRepaymentRule(w http.ResponseWriter, r *http.Request, debtID uuid.UUID, raw string) (*uuid.UUID, bool) {
+	ruleID, err := uuid.Parse(strings.TrimSpace(raw))
+	if err != nil || ruleID == uuid.Nil {
+		return nil, true
+	}
+	d, err := s.debtEditor.GetDebt(r.Context(), debtID)
+	if err != nil {
+		s.writeDebtError(w, err)
+		return nil, false
+	}
+	if d.RepaymentRuleID != nil && *d.RepaymentRuleID == ruleID {
+		return &ruleID, true
+	}
+	return nil, true
+}
+
 // writeDebtError переводит ошибку домена долгов в понятный ответ.
 func (s *Server) writeDebtError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, budget.ErrDebtRepaymentRuleConflict):
+		writeError(w, http.StatusConflict, "Платёж уже связан с долгом, недоступен или направление долга несовместимо.")
 	case errors.Is(err, budget.ErrDebtNotFound):
 		writeError(w, http.StatusNotFound, "Долг не найден.")
 	case errors.Is(err, budget.ErrInvalidInterestRate):
@@ -364,7 +474,7 @@ func (s *Server) registerDebtsSavingsRoutes(mux *http.ServeMux) {
 	mux.Handle("DELETE /api/plan/debts/{id}", s.auth(http.HandlerFunc(s.handleDebtDelete)))
 }
 
-func debtItemDTO(d budget.Debt, now time.Time) DebtSavingsItemDTO {
+func debtItemDTO(d budget.Debt, rule *plan.RuleRow, now time.Time) DebtSavingsItemDTO {
 	currency := d.Currency
 	if currency == "" {
 		currency = "RUB"
@@ -375,8 +485,8 @@ func debtItemDTO(d budget.Debt, now time.Time) DebtSavingsItemDTO {
 	}
 	return DebtSavingsItemDTO{
 		ID: d.ID.String(), Kind: "debt", Icon: "💳", Name: d.Name, Currency: currency,
-		Amount: d.TotalAmount - d.PaidAmount, Total: int(math.Round(d.TotalAmount)),
-		PercentDone: pct, Detail: debtDetailText(d, now),
+		Amount: roundCents(d.TotalAmount - d.PaidAmount), Total: roundCents(d.TotalAmount),
+		PercentDone: pct, Detail: debtDetailText(d, rule, now),
 	}
 }
 
@@ -387,7 +497,10 @@ func debtItemDTO(d budget.Debt, now time.Time) DebtSavingsItemDTO {
 // как оценку, чтобы не выглядела как платёж, который пользователь сам указал.
 // Прогресс (в срок/опережение/отставание) считается только когда план зафиксирован
 // (debt_fix_plan) — так же, как debt_progress в боте (budget.ExpectedBalanceAfterMonths).
-func debtDetailText(d budget.Debt, now time.Time) string {
+//
+// Связанный график (rule) — единственный источник платежа: его сумма и ближайший срок
+// важнее MonthlyPayment и оценок.
+func debtDetailText(d budget.Debt, rule *plan.RuleRow, now time.Time) string {
 	rate := 0.0
 	if d.InterestRate != nil {
 		rate = *d.InterestRate
@@ -395,6 +508,8 @@ func debtDetailText(d budget.Debt, now time.Time) string {
 
 	var paymentPart string
 	switch {
+	case rule != nil:
+		paymentPart = linkedPaymentText(*rule)
 	case d.MonthlyPayment != nil && *d.MonthlyPayment > 0:
 		paymentPart = fmt.Sprintf("платёж %s/мес", formatAmount(*d.MonthlyPayment))
 	case d.DueDate != nil:
@@ -441,7 +556,7 @@ func goalItemDTO(g budget.Goal, now time.Time) DebtSavingsItemDTO {
 	}
 	return DebtSavingsItemDTO{
 		ID: g.ID.String(), Kind: "savings", Icon: "🎯", Name: g.Name, Currency: "RUB",
-		Amount: g.CurrentAmount, Total: int(math.Round(g.TargetAmount)),
+		Amount: roundCents(g.CurrentAmount), Total: roundCents(g.TargetAmount),
 		PercentDone: pct, Detail: goalDetailText(g, now),
 	}
 }
@@ -466,6 +581,49 @@ var ruMonths = [...]string{"янв", "фев", "мар", "апр", "май", "и
 
 func ruMonthYear(t time.Time) string {
 	return fmt.Sprintf("%s %d", ruMonths[t.Month()-1], t.Year())
+}
+
+// linkedPaymentText — «платёж 28393,50 ₽ по графику · следующий 27.12». Сумма берётся из
+// самого правила в его валюте: Monthly — пересчёт в валюту показа без копеек.
+func linkedPaymentText(r plan.RuleRow) string {
+	amount := formatMinor(r.Rule.Amount.Minor) + " " + currencySign(string(r.Rule.Amount.Cur))
+	switch {
+	case r.Paused:
+		return "платёж " + amount + " по графику · график на паузе"
+	case r.Next == nil:
+		return "платёж " + amount + " по графику · график закончился"
+	default:
+		return fmt.Sprintf("платёж %s по графику · следующий %02d.%02d", amount, r.Next.Day, r.Next.Month)
+	}
+}
+
+func formatMinor(minor int64) string {
+	sign := ""
+	if minor < 0 {
+		sign, minor = "-", -minor
+	}
+	if minor%100 == 0 {
+		return fmt.Sprintf("%s%d", sign, minor/100)
+	}
+	return fmt.Sprintf("%s%d,%02d", sign, minor/100, minor%100)
+}
+
+func currencySign(cur string) string {
+	switch cur {
+	case "RUB", "":
+		return "₽"
+	case "THB":
+		return "฿"
+	case "USD":
+		return "$"
+	case "EUR":
+		return "€"
+	}
+	return cur
+}
+
+func roundCents(v float64) float64 {
+	return math.Round(v*100) / 100
 }
 
 func formatAmount(v float64) string {

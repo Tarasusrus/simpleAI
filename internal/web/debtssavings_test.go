@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"simpleAI/internal/budget"
+	"simpleAI/internal/plan"
 
 	"github.com/google/uuid"
 )
@@ -92,7 +93,7 @@ func TestDebtsSavings_FiltersInactive(t *testing.T) {
 		t.Fatalf("debt item = %+v", debt)
 	}
 	if debt.Amount != 24500 || debt.Total != 40000 || debt.PercentDone != 39 {
-		t.Errorf("debt amount/total/pct = %.0f/%d/%d, want 24500/40000/39", debt.Amount, debt.Total, debt.PercentDone)
+		t.Errorf("debt amount/total/pct = %.0f/%.2f/%d, want 24500/40000/39", debt.Amount, debt.Total, debt.PercentDone)
 	}
 	if goal == nil || goal.Name != "Подушка" || goal.PercentDone != 28 {
 		t.Fatalf("goal item = %+v", goal)
@@ -113,7 +114,7 @@ func TestDebtsSavings_StoreError_500(t *testing.T) {
 // DTO документирует поле как 0..100 (найдено слепым ревью диффа).
 func TestDebtGoalDTO_PercentClamped(t *testing.T) {
 	d := budget.Debt{TotalAmount: 10000, PaidAmount: 12000}
-	if got := debtItemDTO(d, time.Now()).PercentDone; got != 100 {
+	if got := debtItemDTO(d, nil, time.Now()).PercentDone; got != 100 {
 		t.Errorf("overpaid debt PercentDone = %d, want 100", got)
 	}
 	g := budget.Goal{TargetAmount: 10000, CurrentAmount: 15000}
@@ -204,6 +205,12 @@ func (f *fakeDebtStore) PatchDebt(_ context.Context, id uuid.UUID, p budget.Debt
 	}
 	if p.DueDate != nil {
 		d.DueDate = p.DueDate
+	}
+	if p.RepaymentRuleID != nil {
+		d.RepaymentRuleID = p.RepaymentRuleID
+		if *p.RepaymentRuleID == uuid.Nil {
+			d.RepaymentRuleID = nil
+		}
 	}
 	f.debts[id] = d
 	return &d, nil
@@ -397,17 +404,17 @@ func TestDebtDetailText_PlanProgress(t *testing.T) {
 	monthly := 10000.0
 
 	ahead := budget.Debt{TotalAmount: 50000, PaidAmount: 0, PlannedMonthly: &monthly, PlanFixedAt: &fixedAt, PlanStartBalance: &startBalance}
-	if got := debtDetailText(ahead, now); !strings.Contains(got, "опережение плана") {
+	if got := debtDetailText(ahead, nil, now); !strings.Contains(got, "опережение плана") {
 		t.Errorf("detail = %q, want substring 'опережение плана'", got)
 	}
 
 	behind := budget.Debt{TotalAmount: 95000, PaidAmount: 0, PlannedMonthly: &monthly, PlanFixedAt: &fixedAt, PlanStartBalance: &startBalance}
-	if got := debtDetailText(behind, now); !strings.Contains(got, "отставание от плана") {
+	if got := debtDetailText(behind, nil, now); !strings.Contains(got, "отставание от плана") {
 		t.Errorf("detail = %q, want substring 'отставание от плана'", got)
 	}
 
 	noPlan := budget.Debt{TotalAmount: 10000, PaidAmount: 0}
-	if got := debtDetailText(noPlan, now); strings.Contains(got, "план") {
+	if got := debtDetailText(noPlan, nil, now); strings.Contains(got, "план") {
 		t.Errorf("detail = %q, want no plan-progress mention without a fixed plan", got)
 	}
 }
@@ -418,7 +425,7 @@ func TestDebtDetailText_PlanProgress(t *testing.T) {
 func TestDebtDetailText_NoPaymentNoDueDate_IsMarkedEstimate(t *testing.T) {
 	now := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 	d := budget.Debt{TotalAmount: 100000, PaidAmount: 0}
-	got := debtDetailText(d, now)
+	got := debtDetailText(d, nil, now)
 	if !strings.Contains(got, "платёж ~1667/мес") {
 		t.Errorf("detail = %q, want 'платёж ~1667/мес' (100000/60)", got)
 	}
@@ -433,7 +440,7 @@ func TestDebtDetailText_WithDueDate_UsesIt(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	due := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC) // 10 полных месяцев
 	d := budget.Debt{TotalAmount: 100000, PaidAmount: 0, DueDate: &due}
-	got := debtDetailText(d, now)
+	got := debtDetailText(d, nil, now)
 	if !strings.Contains(got, "платёж ~10000/мес") {
 		t.Errorf("detail = %q, want 'платёж ~10000/мес' (100000/10)", got)
 	}
@@ -451,7 +458,7 @@ func TestDebtDetailText_ExplicitMonthlyPayment_WinsOverDueDate(t *testing.T) {
 	due := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	monthly := 5000.0
 	d := budget.Debt{TotalAmount: 100000, PaidAmount: 0, DueDate: &due, MonthlyPayment: &monthly}
-	got := debtDetailText(d, now)
+	got := debtDetailText(d, nil, now)
 	if !strings.Contains(got, "платёж 5000/мес") {
 		t.Errorf("detail = %q, want explicit monthlyPayment to win", got)
 	}
@@ -514,5 +521,174 @@ func TestDebtPatch_DueDate_Changes(t *testing.T) {
 	got := store.debts[id]
 	if got.DueDate == nil || got.DueDate.Format("2006-01-02") != "2027-06-15" {
 		t.Errorf("DueDate = %v, want 2027-06-15", got.DueDate)
+	}
+}
+
+func TestDebtRepaymentRuleLifecycle(t *testing.T) {
+	store := newFakeDebtStore()
+	server := debtEditorServer(t, store)
+	rule := uuid.New()
+	viewer := &fakeRuleViewer{rows: []plan.RuleRow{
+		{ID: rule.String(), Kind: plan.KindPayment, Next: dp(2027, 1, 27)},
+	}}
+	server.WithRuleViewer(viewer)
+	body := `{"name":"Кредит","totalAmount":1000,"repaymentRuleId":"` + rule.String() + `"}`
+	if rec := send(server, "POST", "/api/plan/debts", body, ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthorized add returned %d", rec.Code)
+	}
+	if rec := send(server, "POST", "/api/plan/debts", body, goodToken); rec.Code != http.StatusCreated {
+		t.Fatalf("linked add returned %d: %s", rec.Code, rec.Body)
+	}
+	if len(store.debts) != 1 {
+		t.Fatalf("expected exactly one debt, got %d", len(store.debts))
+	}
+	var id uuid.UUID
+	for key := range store.debts {
+		id = key
+	}
+	path := "/api/plan/debts/" + id.String()
+	check := func(want *uuid.UUID) {
+		t.Helper()
+		rec := send(server, "GET", path, "", goodToken)
+		var debt DebtEditDTO
+		if err := json.Unmarshal(rec.Body.Bytes(), &debt); err != nil || rec.Code != http.StatusOK {
+			t.Fatalf("get debt: %d %v", rec.Code, err)
+		}
+		if (want == nil) != (debt.RepaymentRuleID == nil) || want != nil && *want != *debt.RepaymentRuleID {
+			t.Fatalf("expected link %v, got %v", want, debt.RepaymentRuleID)
+		}
+	}
+	check(&rule)
+
+	viewer.rows[0].Paused = true
+	viewer.rows[0].Next = nil
+	if rec := send(server, "PATCH", path, `{"name":"Переименован"}`, goodToken); rec.Code != http.StatusOK {
+		t.Fatalf("unrelated edit while paused returned %d: %s", rec.Code, rec.Body)
+	}
+	check(&rule)
+	// Форма, вернувшая текущую связь вместе с правкой, не должна упираться в паузу графика.
+	if rec := send(server, "PATCH", path, `{"name":"Ещё раз","repaymentRuleId":"`+rule.String()+`"}`, goodToken); rec.Code != http.StatusOK {
+		t.Fatalf("edit echoing current link while paused returned %d: %s", rec.Code, rec.Body)
+	}
+	check(&rule)
+	if rec := send(server, "PATCH", path, `{"repaymentRuleId":""}`, goodToken); rec.Code != http.StatusOK {
+		t.Fatalf("unlink while paused returned %d: %s", rec.Code, rec.Body)
+	}
+	check(nil)
+
+	viewer.rows[0].Paused = false
+	viewer.rows[0].Next = dp(2027, 1, 27)
+	if rec := send(server, "PATCH", path, `{"repaymentRuleId":"`+rule.String()+`"}`, goodToken); rec.Code != http.StatusOK {
+		t.Fatalf("relink returned %d: %s", rec.Code, rec.Body)
+	}
+	check(&rule)
+	if rec := send(server, "DELETE", path, "", goodToken); rec.Code != http.StatusOK {
+		t.Fatalf("delete returned %d: %s", rec.Code, rec.Body)
+	}
+	if len(viewer.rows) != 1 || viewer.rows[0].ID != rule.String() {
+		t.Fatal("deleting a debt must not modify its rule")
+	}
+}
+
+func TestDebtRepaymentRuleRejectsIneligibleRulesBeforeWrite(t *testing.T) {
+	own := uuid.New()
+	foreign := uuid.New()
+	for _, tc := range []struct {
+		name string
+		id   string
+		rows []plan.RuleRow
+	}{
+		{"malformed", "not-a-uuid", nil},
+		{"foreign", foreign.String(), []plan.RuleRow{{ID: own.String(), Kind: plan.KindPayment, Next: dp(2027, 1, 27)}}},
+		{"income", own.String(), []plan.RuleRow{{ID: own.String(), Kind: plan.KindIncome, Next: dp(2027, 1, 27)}}},
+		{"paused", own.String(), []plan.RuleRow{{ID: own.String(), Kind: plan.KindPayment, Paused: true}}},
+		{"expired", own.String(), []plan.RuleRow{{ID: own.String(), Kind: plan.KindPayment}}},
+		{"invalid", own.String(), []plan.RuleRow{{ID: own.String(), Kind: plan.KindPayment, Invalid: true, Next: dp(2027, 1, 27)}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newFakeDebtStore()
+			server := debtEditorServer(t, store).WithRuleViewer(&fakeRuleViewer{rows: tc.rows})
+			body := `{"name":"Кредит","totalAmount":1000,"repaymentRuleId":"` + tc.id + `"}`
+			rec := send(server, "POST", "/api/plan/debts", body, goodToken)
+			if rec.Code != http.StatusBadRequest || len(store.debts) != 0 {
+				t.Fatalf("expected no write and 400, got %d and %d debts", rec.Code, len(store.debts))
+			}
+		})
+	}
+}
+
+func TestDebtRepaymentRuleConflictReturns409(t *testing.T) {
+	store := newFakeDebtStore()
+	store.addErr = budget.ErrDebtRepaymentRuleConflict
+	rule := uuid.New()
+	server := debtEditorServer(t, store).WithRuleViewer(&fakeRuleViewer{rows: []plan.RuleRow{
+		{ID: rule.String(), Kind: plan.KindPayment, Next: dp(2027, 1, 27)},
+	}})
+	body := `{"name":"Кредит","totalAmount":1000,"repaymentRuleId":"` + rule.String() + `"}`
+	if rec := send(server, "POST", "/api/plan/debts", body, goodToken); rec.Code != http.StatusConflict {
+		t.Fatalf("conflicting link returned %d: %s", rec.Code, rec.Body)
+	}
+}
+
+func debtsSavingsItems(t *testing.T, s *Server) []DebtSavingsItemDTO {
+	t.Helper()
+	rec := send(s, "GET", "/api/plan/debts-savings", "", goodToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%d: %s", rec.Code, rec.Body.String())
+	}
+	var out DebtSavingsDTO
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	return out.Items
+}
+
+// Остаток с копейками: «погашено» на клиенте = total-amount, и округлённый до рубля
+// total давал «Погашено −0,36 ₽» у нового долга.
+func TestDebtsSavings_TotalKeepsKopecks(t *testing.T) {
+	s, _ := newServer(t, &fakePlanner{})
+	s.WithDebtsSavings(&fakeDebtSavingsViewer{debts: []budget.Debt{
+		{Name: "Сбер", TotalAmount: 467187.36, Status: "active", Direction: "owe", Currency: "RUB"},
+	}})
+	items := debtsSavingsItems(t, s)
+	if len(items) != 1 {
+		t.Fatalf("items = %+v", items)
+	}
+	if items[0].Total != 467187.36 || items[0].Amount != 467187.36 || items[0].Total-items[0].Amount != 0 {
+		t.Fatalf("total/amount = %v/%v, want 467187.36 both", items[0].Total, items[0].Amount)
+	}
+}
+
+// Связанный график — единственный источник платежа в подписи, вместо оценки «на 5 лет».
+func TestDebtsSavings_LinkedRuleDetail(t *testing.T) {
+	rule := uuid.New()
+	debts := []budget.Debt{{Name: "Сбер", TotalAmount: 467187.36, Status: "active", Direction: "owe", Currency: "RUB", RepaymentRuleID: &rule}}
+	row := func(paused bool, next *plan.Date) plan.RuleRow {
+		return plan.RuleRow{ID: rule.String(), Kind: plan.KindPayment, Paused: paused, Next: next,
+			Rule: plan.Rule{N: 1, Unit: plan.UnitMonth, Amount: plan.Money{Minor: 2839350, Cur: plan.CurRUB}}}
+	}
+	cases := []struct {
+		name   string
+		viewer *fakeRuleViewer
+		want   string
+	}{
+		{"active", &fakeRuleViewer{rows: []plan.RuleRow{row(false, dp(2026, 12, 27))}}, "платёж 28393,50 ₽ по графику · следующий 27.12"},
+		{"paused", &fakeRuleViewer{rows: []plan.RuleRow{row(true, nil)}}, "платёж 28393,50 ₽ по графику · график на паузе"},
+		{"ended", &fakeRuleViewer{rows: []plan.RuleRow{row(false, nil)}}, "платёж 28393,50 ₽ по графику · график закончился"},
+		{"rule gone", &fakeRuleViewer{}, "оценка на 5 лет"},
+		{"rules unavailable", &fakeRuleViewer{err: errors.New("db down")}, "оценка на 5 лет"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := newServer(t, &fakePlanner{})
+			s.WithDebtsSavings(&fakeDebtSavingsViewer{debts: debts}).WithRuleViewer(tc.viewer)
+			items := debtsSavingsItems(t, s)
+			if len(items) != 1 || !strings.Contains(items[0].Detail, tc.want) {
+				t.Fatalf("detail = %+v, want %q", items, tc.want)
+			}
+			if tc.want != "оценка на 5 лет" && strings.Contains(items[0].Detail, "оценка") {
+				t.Fatalf("linked debt still shows estimate: %q", items[0].Detail)
+			}
+		})
 	}
 }
