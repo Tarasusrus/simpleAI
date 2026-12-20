@@ -26,6 +26,8 @@ function setShown(v) {
 let openAdd = false;
 let editingId = null;
 let editingData = null;
+let editingRequest = null;
+let focusPaidId = null;
 
 function curSelect(name, value) {
   return h('select', { name }, ['RUB', 'THB', 'USD', 'EUR'].map((c) => h('option', { value: c, selected: c === value }, c)));
@@ -104,6 +106,30 @@ export function render(view, cur, ctx) {
   const items = (ctx && ctx.debtsSavings && ctx.debtsSavings()) || [];
   const shown = isShown();
   const redraw = () => { if (ctx && ctx.redraw) ctx.redraw(); };
+  const closeEdit = () => {
+    editingId = null;
+    editingData = null;
+    editingRequest = null;
+    focusPaidId = null;
+  };
+  const openEdit = (id, focusPaid = false) => {
+    closeEdit();
+    editingId = id;
+    if (focusPaid) focusPaidId = id;
+    const request = getDebt(id);
+    editingRequest = request;
+    request.then((data) => {
+      if (editingRequest !== request) return;
+      editingData = data;
+      redraw();
+    }, (err) => {
+      if (editingRequest !== request) return;
+      closeEdit();
+      alert(err.message || 'Не удалось загрузить долг.');
+      redraw();
+    });
+    redraw();
+  };
   // afterChange — после добавить/изменить/удалить: сервер уже вернул свежий список,
   // подхватываем его тем же путём, что main.js использует для команд окна. Закрываем
   // только ту форму, которая и была источником действия: правка/удаление долга A не
@@ -112,7 +138,7 @@ export function render(view, cur, ctx) {
     if (affectedId === undefined) {
       openAdd = false;
     } else if (editingId === affectedId) {
-      editingId = null; editingData = null;
+      closeEdit();
     }
     if (ctx && ctx.onDebtsChanged) ctx.onDebtsChanged(newItems); else redraw();
   };
@@ -140,48 +166,67 @@ export function render(view, cur, ctx) {
 
   const rows = [];
   items.forEach((it) => {
-    const tagClass = it.kind === 'debt' ? 'db' : 'sv';
-    const tagText = it.kind === 'debt' ? 'долг' : 'сбережения';
     const pct = Math.max(0, Math.min(100, it.percentDone || 0));
-    const isEditingThis = it.kind === 'debt' && it.id && editingId === it.id;
-    const extras = [it.detail || null];
-    if (it.kind === 'debt' && it.id) {
-      extras.push(h('a', {
-        class: 'x', href: '#',
-        onclick: (e) => {
-          e.preventDefault();
-          editingId = isEditingThis ? null : it.id;
-          editingData = null;
-          redraw();
-        },
-      }, isEditingThis ? 'закрыть' : 'изменить'));
-      extras.push(h('a', {
-        class: 'x', href: '#',
-        onclick: (e) => {
-          e.preventDefault();
-          if (!confirm('Удалить долг «' + it.name + '»?')) return;
-          deleteDebt(it.id).then((items) => afterChange(items, it.id)).catch((err) => alert(err.message || 'Не удалось удалить.'));
-        },
-      }, 'удалить'));
+    if (it.kind !== 'debt') {
+      rows.push(h('div', { class: 'it' },
+        h('div', { class: 'd' }, it.icon),
+        h('div', null, h('b', null, it.name), ' ', h('span', { class: 'tag sv' }, 'сбережения')),
+        h('div', { class: 'a' }, money(it.amount, it.currency), h('small', null, 'из ' + money(it.total, it.currency))),
+        h('div', { class: 'r' }, it.detail || null),
+        h('div', { class: 'bar2' }, h('i', { class: 'sv', 'data-w': String(pct) }))));
+      return;
     }
-    rows.push(h('div', { class: 'it' },
-      h('div', { class: 'd' }, it.icon),
-      h('div', null, h('b', null, it.name), ' ', h('span', { class: 'tag ' + tagClass }, tagText)),
-      h('div', { class: 'a' }, money(it.amount, it.currency), h('small', null, 'из ' + money(it.total, it.currency))),
-      h('div', { class: 'r' }, extras.filter(Boolean)),
-      h('div', { class: 'bar2' }, h('i', { class: tagClass, 'data-w': String(pct) }))));
+
+    const isEditingThis = !!it.id && editingId === it.id;
+    const panel = isEditingThis ? h('div', { class: 'it ed' }, 'Загрузка…') : null;
+    const close = () => { closeEdit(); redraw(); };
+    const paidInput = () => panel?.querySelector('[name="paidAmount"]');
+    const track = h('span', { class: 'debt-track', 'aria-hidden': 'true' }, h('i', { 'data-w': String(pct) }));
+    const actions = it.id ? h('div', { class: 'debt-buttons' },
+      h('button', {
+        type: 'button', class: 'edit-debt', 'aria-expanded': String(isEditingThis),
+        onclick: isEditingThis ? close : () => openEdit(it.id),
+      }, isEditingThis ? 'Закрыть' : 'Изменить'),
+      h('details', { class: 'debt-more' },
+        h('summary', { 'aria-label': 'Действия с долгом «' + it.name + '»' }, '•••'),
+        h('button', {
+          type: 'button', class: 'debt-delete',
+          onclick: () => {
+            if (!confirm('Удалить долг «' + it.name + '»?')) return;
+            deleteDebt(it.id).then((items) => afterChange(items, it.id)).catch((err) => alert(err.message || 'Не удалось удалить.'));
+          },
+        }, 'Удалить'))) : null;
+    rows.push(h('div', { class: 'debt-card' },
+      h('div', { class: 'debt-top' },
+        h('b', { class: 'debt-name' }, it.name),
+        h('b', { class: 'debt-balance' }, 'Осталось ' + money(it.amount, it.currency)),
+        actions),
+      it.detail ? h('div', { class: 'debt-sub' }, it.detail) : null,
+      it.id ? h('button', {
+        type: 'button', class: 'track-hit', title: 'Изменить выплаченную сумму',
+        'aria-label': 'Изменить выплаченную сумму по долгу «' + it.name + '»',
+        onclick: () => {
+          if (!isEditingThis) openEdit(it.id, true);
+          else if (editingData) paidInput().focus();
+          else focusPaidId = it.id;
+        },
+      }, track) : track,
+      h('div', { class: 'debt-sub debt-progress' },
+        h('span', null, 'Погашено ' + money(it.total - it.amount, it.currency) + ' из ' + money(it.total, it.currency)),
+        h('b', null, pct + '%'))));
 
     if (!isEditingThis) return;
-    const panel = h('div', { class: 'it ed' }, 'Загрузка…');
     if (editingData) {
       panel.replaceChildren(debtForm({
         values: editingData, showPaid: true, title: 'Изменить долг', submitLabel: 'Сохранить',
-        onClose: () => { editingId = null; editingData = null; redraw(); },
+        onClose: close,
         onSubmit: (body) => patchDebt(it.id, body).then((items) => afterChange(items, it.id)),
       }));
-    } else {
-      getDebt(it.id).then((d) => { editingData = d; redraw(); })
-        .catch((err) => { editingId = null; alert(err.message || 'Не удалось загрузить долг.'); redraw(); });
+      if (focusPaidId === it.id) requestAnimationFrame(() => {
+        if (!panel.isConnected || focusPaidId !== it.id) return;
+        focusPaidId = null;
+        paidInput().focus();
+      });
     }
     rows.push(panel);
   });

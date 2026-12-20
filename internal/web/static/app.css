@@ -66,6 +66,28 @@ h2 button{margin-left:auto;text-transform:none;letter-spacing:0;padding:6px 12px
 .bar2{height:5px;background:var(--soft);border-radius:3px;overflow:hidden;grid-column:1/-1}.bar2 i{display:block;height:100%;background:var(--acc)}
 .bar2 i.db{background:var(--dbi)}.bar2 i.sv{background:var(--svi)}
 .tag.db{background:var(--db);color:var(--dbi)}.tag.sv{background:var(--sv);color:var(--svi)}
+.debt-card{padding:12px 15px 14px;border-bottom:1px solid var(--line)}
+.debt-card:last-child{border-bottom:0}
+.debt-card .debt-top{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:10px}
+.debt-card .debt-name,.debt-card .debt-sub{overflow-wrap:anywhere}
+.debt-card .debt-sub{color:var(--mut);font-size:13px}
+.debt-card .debt-progress{display:flex;justify-content:space-between;gap:10px}
+.debt-card .debt-buttons{display:flex;align-items:center;gap:8px}
+.debt-card .edit-debt,.debt-card .debt-more summary{background:var(--soft);color:var(--acc);padding:6px 11px;min-height:32px;font-size:13px;border-radius:8px}
+.debt-card .debt-more{position:relative}
+.debt-card .debt-more summary{display:flex;align-items:center;list-style:none;cursor:pointer;letter-spacing:2px}
+.debt-card .debt-more summary::-webkit-details-marker{display:none}
+.debt-card .debt-delete{position:absolute;right:0;top:100%;z-index:5;background:var(--card);border:1px solid var(--line);box-shadow:0 4px 12px #0001;color:var(--bad);font-size:13px}
+.debt-card .debt-track{display:block;height:6px;border-radius:6px;background:var(--soft);overflow:hidden}
+.debt-card .debt-track i{display:block;height:100%;background:var(--acc)}
+.debt-card .track-hit{display:block;width:100%;padding:10px 0 8px;min-height:28px;background:transparent}
+.debt-card .track-hit:hover .debt-track{outline:2px solid var(--line)}
+.debt-card button:focus-visible,.debt-card summary:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+@media(max-width:530px){
+  .debt-card .debt-top{grid-template-columns:minmax(0,1fr) auto;gap:4px 10px}
+  .debt-card .debt-buttons{grid-area:1/2}
+  .debt-card .debt-balance{grid-column:1/-1}
+}
 .toggle-wrap{display:flex;align-items:center;gap:8px;margin-left:auto}
 .toggle-label{font-size:12px;color:var(--mut);text-transform:none;letter-spacing:0;font-weight:500}
 .tgl{position:relative;width:38px;height:22px;border-radius:999px;background:var(--line);border:0;cursor:pointer;flex-shrink:0;padding:0;min-height:0}
