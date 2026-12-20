@@ -4,7 +4,7 @@ import { money, plural } from '../fmt.js';
 import { txPanel } from './cat-tx.js';
 import { planForm } from './plan-form.js';
 
-// Блок «Не запланировано · N» (ADR-015 §3): категории без лимита, в которых уже есть траты окна.
+// Блок «Расходы вне плана» (ADR-015 §3): категории без лимита, в которых уже есть траты окна.
 // Нейтральный вид: это очередь на разнесение, а не предупреждение. Числа считает сервер.
 
 const TOP = 2; // при трёх и более категориях видны две самые крупные
@@ -23,7 +23,7 @@ function rowOf(r, cur, ctx) {
     type: 'button', class: 'urow', 'aria-expanded': isOpen ? 'true' : 'false',
     'aria-label': (isOpen ? 'Свернуть' : 'Раскрыть') + ' траты категории «' + r.category + '»',
   },
-  h('span', { class: 'un' }, chevron(isOpen), r.category, h('span', { class: 'tag mut' }, 'без плана')),
+  h('span', { class: 'un' }, chevron(isOpen), r.category),
   h('span', { class: 'ua' }, money(r.spent, cur)));
   const wrap = h('div', { class: 'unp' }, head);
   head.addEventListener('click', () => {
@@ -65,19 +65,26 @@ export function render(view, cur, ctx) {
   if (!rows.length && !hidden.length) return h('div');
   const nodes = [];
   if (rows.length) {
-    const shown = expanded ? rows : rows.slice(0, TOP);
-    const rest = expanded ? 0 : rows.length - shown.length;
-    const card = h('div', { class: 'card' }, shown.map((r) => rowOf(r, cur, ctx)));
-    if (rest > 0) {
-      const sum = rows.slice(TOP).reduce((s, r) => s + r.spent, 0);
-      card.append(h('div', { class: 'it fold' },
-        h('span', null, 'ещё ' + rest + ' ' + plural(rest, 'категория', 'категории', 'категорий')),
-        h('span', null, h('button', { type: 'button', class: 'lnk', onclick: () => { expanded = true; ctx.redraw(); } }, 'показать все'), ' · ' + money(sum, cur))));
-    } else if (expanded && rows.length > TOP) {
-      card.append(h('div', { class: 'it fold' },
-        h('span', null, h('button', { type: 'button', class: 'lnk', onclick: () => { expanded = false; ctx.redraw(); } }, 'свернуть'))));
+    // Сервер уже отсортировал категории по сумме расходов.
+    const rest = rows.slice(TOP);
+    const card = h('div', { class: 'card' }, rows.slice(0, TOP).map((r) => rowOf(r, cur, ctx)));
+    if (rest.length) {
+      const sum = rest.reduce((s, r) => s + r.spent, 0);
+      const label = 'Ещё ' + rest.length + ' ' + plural(rest.length, 'категория', 'категории', 'категорий') + ' · ' + money(sum, cur);
+      const extra = h('div');
+      const button = h('button', { type: 'button', class: 'more-cats' });
+      const update = () => {
+        extra.replaceChildren(...(expanded ? rest.map((r) => rowOf(r, cur, ctx)) : []));
+        button.setAttribute('aria-expanded', String(expanded));
+        button.textContent = expanded ? 'Свернуть' : label;
+      };
+      button.addEventListener('click', () => { expanded = !expanded; update(); });
+      update();
+      card.append(extra, button);
     }
-    nodes.push(h('h2', null, 'Не запланировано · ' + rows.length, h('span', { class: 'rt' }, 'уже вычтено из «Свободно»')), card);
+    const total = rows.reduce((s, r) => s + r.spent, 0);
+    nodes.push(h('h2', null, 'Расходы вне плана', h('span', { class: 'sum-unplanned' }, money(total, cur))),
+      h('div', { class: 'hint sub-unplanned' }, 'Уже вычтены из «Свободно»'), card);
   }
   if (hidden.length) {
     nodes.push(h('div', { class: 'hlink' },
@@ -87,5 +94,5 @@ export function render(view, cur, ctx) {
       }, 'Скрытые · ' + hidden.length)));
     if (showHidden) nodes.push(h('div', { class: 'card' }, hidden.map((r) => hiddenRow(r, cur, ctx))));
   }
-  return h('section', null, nodes);
+  return h('section', { class: 'unplanned' }, nodes);
 }

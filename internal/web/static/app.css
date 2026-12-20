@@ -139,7 +139,13 @@ h2 .rt{margin-left:auto;text-transform:none;letter-spacing:0;font-weight:500;fon
 .it.ed .row .sp{flex:1}
 @media(max-width:600px){.it.lim{padding-left:12px;padding-right:12px}}
 @media(max-width:600px){.it.lim .tag.mut{display:none}}
-/* Траты вне плана (ADR-015): блок «Не запланировано», раскрытие трат, форма «Запланировать», тост */
+/* Траты вне плана (ADR-015): раскрытие трат, форма «Запланировать», тост */
+.unplanned .sum-unplanned{margin-left:auto;color:var(--ink);font-size:17px;letter-spacing:0;white-space:nowrap}
+.unplanned .sub-unplanned{margin:-4px 0 8px}
+.unplanned .more-cats{background:var(--soft);color:var(--acc);width:100%;border-radius:0;font-size:14px;font-weight:550}
+.unplanned .more-cats:after{content:" ▾"}
+.unplanned .more-cats[aria-expanded="true"]:after{content:" ▴"}
+.unplanned .more-cats:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
 .chev{display:inline-block;width:8px;height:8px;border-right:2px solid var(--mut);border-bottom:2px solid var(--mut);transform:rotate(-45deg);margin:0 6px 0 2px;transition:transform .12s}
 .chev.on{transform:rotate(45deg);margin-top:-4px}
 .chevb{background:transparent;border:0;padding:0;min-height:44px;min-width:32px;margin:-12px 0 -12px -8px;display:inline-flex;align-items:center;justify-content:center;color:inherit;vertical-align:middle}
