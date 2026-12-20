@@ -14,10 +14,11 @@ function note(r) {
 }
 
 // Одна строка ленты / списка. Название только текстом.
-export function row(r, cur, ctx) {
+export function row(r, cur, ctx, outsideWindow = false) {
   const tags = [];
   if (r.expected) tags.push(h('span', { class: 'tag ex' }, 'ожидается'));
   if (r.kind === 'income' && !r.expected) tags.push(h('span', { class: 'tag ex' }, 'получено'));
+  if (outsideWindow && r.kind === 'payment') tags.push(h('span', { class: 'tag ex' }, 'не вычтен из остатка'));
   const amount = r.amount == null
     ? h('span', { class: 'a' }, h('small', null, 'без суммы'))
     : h('span', { class: 'a' }, (r.kind === 'income' ? '+' : '') + money(r.amount, cur));

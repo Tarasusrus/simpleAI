@@ -10,4 +10,4 @@ import * as limits from './limits.js';
 import * as unplanned from './unplanned.js';
 import * as categories from './categories.js';
 
-export const blocks = [forms, win, kpi, debtssavings, limits, unplanned, timeline, next, inbox, categories];
+export const blocks = [forms, win, kpi, timeline, debtssavings, limits, unplanned, next, inbox, categories];
