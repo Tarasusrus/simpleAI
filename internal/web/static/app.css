@@ -61,6 +61,26 @@ h2 button{margin-left:auto;text-transform:none;letter-spacing:0;padding:6px 12px
 .month-fold .month-arrow{font-size:19px;color:var(--acc)}
 .month-fold[open] .month-arrow{transform:rotate(180deg)}
 .month-fold[open] .month-hint{display:none}
+.category-comparison .comparison{margin-top:10px}
+.category-comparison .compare-line{display:grid;grid-template-columns:1.35fr 1fr 1fr 1.1fr;align-items:center;text-align:right;padding:12px 15px;gap:6px;font-size:14px;list-style:none;overflow-wrap:anywhere}
+.category-comparison summary::-webkit-details-marker{display:none}
+.category-comparison .compare-line>:first-child{text-align:left}
+.category-comparison .compare-head{color:var(--mut);font-size:12px;background:var(--soft)}
+.category-comparison .compare-period{display:block}
+.category-comparison details{border-top:1px solid var(--line)}
+.category-comparison summary{cursor:pointer}
+.category-comparison summary:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.category-comparison summary:hover,.category-comparison details[open]{background:var(--soft)}
+.category-comparison .compare-name:before{content:"›";display:inline-block;margin-right:5px;color:var(--acc)}
+.category-comparison details[open] .compare-name:before{transform:rotate(90deg)}
+.category-comparison .rise{color:var(--warn)}
+.category-comparison .fall{color:var(--okbar)}
+.category-comparison .even,.category-comparison .usual{color:var(--mut);font-size:13px}
+.category-comparison .usual{padding:0 15px 12px}
+@media(max-width:500px){
+  .category-comparison .compare-line{padding:12px 7px;gap:4px;font-size:12px}
+  .category-comparison .compare-head,.category-comparison .even{font-size:11px}
+}
 .it.dim{opacity:.7}
 .it.lst{grid-template-columns:1fr auto auto}
 .it.ed{display:block;background:var(--soft)}
