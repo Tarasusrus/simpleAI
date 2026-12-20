@@ -13,8 +13,10 @@ func TestAnalyticsAccess(t *testing.T) {
 	if do(s, "GET", url, "").Code != 401 {
 		t.Fatal("missing auth")
 	}
-	if do(s, "GET", "/analytics", "").Code != 200 {
-		t.Fatal("missing page")
+	for _, path := range []string{"/analytics", "/analytics.html"} {
+		if res := do(s, "GET", path, ""); res.Code != 302 || res.Header().Get("Location") != "/" {
+			t.Fatal("expected redirect to plan", path)
+		}
 	}
 	if do(s, "GET", url, goodToken).Code != 200 {
 		t.Fatal("live journal unavailable")

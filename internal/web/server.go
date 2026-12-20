@@ -114,7 +114,9 @@ func New(cfg Config, p Planner, logger *slog.Logger) (*Server, error) {
 	s.registerLimitRoutes(mux)
 	s.registerTxRoutes(mux)
 	mux.Handle("GET /api/plan/analytics", s.auth(http.HandlerFunc(s.handleAnalytics)))
-	mux.HandleFunc("GET /analytics", func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, sub, "analytics.html") })
+	for _, path := range []string{"GET /analytics", "GET /analytics.html"} {
+		mux.Handle(path, http.RedirectHandler("/", http.StatusFound))
+	}
 	s.registerRuleRoutes(mux)
 	s.registerWindowRoutes(mux)
 	s.registerDebtsSavingsRoutes(mux)
