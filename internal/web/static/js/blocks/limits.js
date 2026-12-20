@@ -28,11 +28,12 @@ function barOf(l) {
 function rowOf(l, cur, ctx) {
   const over = l.over > 0;
   const chev = h('button', { type: 'button', class: 'chevb', 'aria-label': 'Траты категории «' + l.category + '» в этом окне', title: 'Траты в этом окне' }, h('span', { class: 'chev', 'aria-hidden': 'true' }));
-  const name = h('span', { class: 'ln' }, chev, l.category,
-    over ? h('span', { class: 'tag bad' }, 'перерасход') : null,
+  const name = h('span', { class: 'ln' }, chev, h('span', null, l.category),
     l.repeat ? h('span', { class: 'tag mut', title: 'Повторяется каждое окно' }, '↻') : null);
-  const right = h('span', { class: 'lr' + (over ? ' bad' : l.leftPct < 30 ? ' warn' : '') }, over ? money(-l.over, cur) : money(l.left, cur));
-  const row = h('div', { class: 'it lim' + (over ? ' over' : ''), role: 'button', tabindex: '0', title: 'Изменить лимит', 'aria-label': 'Изменить лимит «' + l.category + '»' }, name, barOf(l), right);
+  const right = h('span', { class: 'lr' + (over ? ' bad' : l.leftPct < 30 ? ' warn' : '') },
+    over ? 'Сверх лимита ' + money(l.over, cur) : 'Осталось ' + money(l.left, cur));
+  const spent = h('small', { class: 'spent-note' }, 'Потрачено ' + money(l.spent, cur) + ' из ' + money(l.amount, cur));
+  const row = h('div', { class: 'it lim', role: 'button', tabindex: '0', title: 'Изменить лимит', 'aria-label': 'Изменить лимит «' + l.category + '»' }, name, right, barOf(l), spent);
   const open = () => togglePanel(row, 'limit', () => h('div', { class: 'it ed' }));
   const toggle = () => {
     const box = open();
