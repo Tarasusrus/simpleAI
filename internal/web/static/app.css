@@ -50,6 +50,17 @@ h2 button{margin-left:auto;text-transform:none;letter-spacing:0;padding:6px 12px
 .it .r{grid-column:2/-1;display:flex;flex-wrap:wrap;align-items:center;gap:2px 14px;font-size:13px;color:var(--mut);text-align:left;margin-top:-4px}
 .it.fold{background:var(--soft);color:var(--mut);cursor:pointer;font-size:13px;grid-template-columns:1fr auto}
 .it.fold b{color:var(--ink);font-weight:600}
+.month-fold+.month-fold{border-top:1px solid var(--line)}
+.month-fold .month-toggle{display:flex;align-items:center;gap:12px;padding:14px 16px;cursor:pointer;list-style:none}
+.month-fold .month-toggle::-webkit-details-marker{display:none}
+.month-fold .month-toggle:hover{background:var(--soft)}
+.month-fold .month-toggle:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.month-fold .month-copy{flex:1;min-width:0;display:grid;gap:5px;overflow-wrap:anywhere}
+.month-fold .month-count,.month-fold .month-hint{color:var(--mut);font-size:13px}
+.month-fold .month-sum{white-space:nowrap}
+.month-fold .month-arrow{font-size:19px;color:var(--acc)}
+.month-fold[open] .month-arrow{transform:rotate(180deg)}
+.month-fold[open] .month-hint{display:none}
 .it.dim{opacity:.7}
 .it.lst{grid-template-columns:1fr auto auto}
 .it.ed{display:block;background:var(--soft)}
