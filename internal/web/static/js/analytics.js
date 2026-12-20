@@ -1,5 +1,8 @@
-import { initToken, getAnalytics } from "./api.js";
+import { initToken, getAnalytics, getWindow } from "./api.js";
 import { monitorView } from "./monitor.js";
+import { renderForecast, estimateLiving } from "./forecast.js";
+import { renderCalendar, additionalCalendarPayments } from "./calendar-view.js";
+import { runway } from "./liquidity.js";
 initToken();
 const offline = false;
 const el = (tag, text, cls) => {
@@ -56,94 +59,194 @@ function pick(parent, items) {
   return x;
 }
 const val = (x) => Math.min(1e9, Math.max(0, x.valueAsNumber || 0));
-function bridge(s, asOf) {
+function bridge(s, j, w) {
   const t = s.tactics;
-  const wrap = box(content, "До аренды · " + t.rentDate, "hero");
-  const days = Math.round(
-    (Date.parse(t.rentDate) - Date.parse(asOf)) / 86400000,
-  );
-  if (days <= 0 || asOf !== t.asOf) {
+  const nextPayment = s.payments.find(([d]) => d >= j.AsOf);
+  if (nextPayment) {
+    const [d, name, amount] = nextPayment;
+    const priority = box(content, "Ближайший платёж · " + d, "priority");
+    priority.append(
+      el("strong", cash(amount)),
+      el("p", name),
+      el(
+        "small",
+        "Сумма по сверке от " +
+          t.asOf +
+          ". Проверь остаток платежа и зачисление в банке. Если уже оплачено, повторно не переводи.",
+      ),
+    );
+  }
+  const wrap = box(content, "До следующей зарплаты", "hero");
+  const extra = additionalCalendarPayments(j, s, w);
+  if (t.phoneCheck && j.AsOf.slice(0, 7) === t.asOf.slice(0, 7))
+    wrap.append(el("small", t.phoneCheck));
+  const base = runway(j, s, extra);
+  if (!base) {
     wrap.append(
       el(
         "p",
-        "Расчёт на " +
+        "Нужна новая сверка остатков и обязательств. Последний расчёт на " +
           t.asOf +
-          ". Обнови остатки и статус платежей перед использованием.",
+          ".",
       ),
     );
     return;
   }
-  const c = el("div", null, "controls"),
-    out = el("div");
+  const shift = (date, n) =>
+    new Date(Date.parse(date) + n * 86400000).toISOString().slice(0, 10);
+  const first = shift(j.AsOf, 1),
+    last = shift(base.end, -1);
+  const estimate =
+    first <= last
+      ? estimateLiving(j, s, first, last)
+      : { median: 0, samples: 0 };
+  const out = el("div"),
+    details = el("details"),
+    c = el("div", null, "controls");
+  details.append(el("summary", "Проверить расчёт и изменить сценарий"), c);
   wrap.append(
     el(
       "small",
-      "Сценарий на " + days + " дн. с учётом платежей, подписок и аренды",
+      "Окно выплаты " +
+        t.incomeWindow.join(" — ") +
+        ". Будущая зарплата не включена.",
     ),
     out,
-    c,
+    details,
   );
   const fx = field(c, "₽ за бат", s.fx / 100),
-    local = field(c, "Все доступные баты, ฿", s.baht / 100),
-    rent = field(c, "Ближайшая аренда, ฿", t.rent / 100),
-    planned = field(
-      c,
-      "Дополнительные платежи по плану, ฿",
-      (s.events || [])
-        .filter(
-          ([date, , , cur]) =>
-            cur === "THB" && date >= asOf && date < t.rentDate,
-        )
-        .reduce((sum, e) => sum + e[2], 0) / 100,
-    ),
-    other = field(c, "Другие обязательства, ₽", 0);
-  const rub =
-    s.cash -
-    s.payments.reduce((n, r) => n + r[2], 0) -
-    s.subscriptions -
-    (t.cardExtra || 0);
+    local = field(c, "Баты на дату сверки", s.baht / 100),
+    additional = field(c, "Другие расходы, ฿", 0);
+  const living = field(
+    c,
+    "На повседневные расходы, ฿",
+    (estimate.median || 0) / 100,
+  );
+  if (estimate.median == null) living.value = "";
   function draw() {
     out.replaceChildren();
-    if (!val(fx)) {
-      out.append(el("p", "Укажи курс больше нуля"));
+    const r = runway(
+      j,
+      s,
+      extra,
+      Math.round(val(fx) * 100),
+      Math.round(val(local) * 100),
+    );
+    if (!r) {
+      out.append(el("p", "Укажи курс больше нуля."));
       return;
     }
-    const remaining =
-      Math.floor((rub - Math.round(val(other) * 100)) / val(fx)) +
-      Math.round((val(local) - val(rent) - val(planned)) * 100);
-    const limit = Math.floor(remaining / 100 / days);
-    out.append(
-      el(
-        "strong",
-        remaining < 0
-          ? "Не хватает " + cash(-remaining, "THB")
-          : "В среднем, без дневного лимита · " +
-              nf.format(limit) +
-              " ฿ в день · " +
-              nf.format(limit * 7) +
-              " ฿ в неделю",
-        remaining < 0 ? "bad" : "",
-      ),
-    );
+    const available = r.left - Math.round(val(additional) * 100);
+    const balance = available - Math.round(val(living) * 100);
+    const hasEstimate =
+      first <= last && living.value !== "" && living.validity.valid;
     out.append(
       el(
         "p",
-        "После аренды до следующего дохода " +
-          cash(remaining, "THB") +
-          ". Подписки " +
-          cash(s.subscriptions) +
-          " и дополнительная сумма по карте " +
-          cash(t.cardExtra || 0) +
-          " уже учтены.",
+        hasEstimate
+          ? "Сценарий к концу окна выплаты · " +
+              (balance < 0 ? "возможная нехватка" : "возможный остаток")
+          : "После известных платежей, до бытовых расходов",
+      ),
+      el(
+        "strong",
+        cash(hasEstimate ? Math.abs(balance) : available, "THB"),
+        hasEstimate && balance < 0 ? "bad" : "",
       ),
     );
+    line(out, "После кредитов, остатка карты и подписок", cash(r.afterRub));
+    line(out, "Резерв в батах, включая жильё", cash(r.reserved, "THB"));
+    line(out, "Учтено по журналу с " + r.start, cash(r.spent, "THB"));
+    if (hasEstimate)
+      line(
+        out,
+        "На жизнь с " + first + " по " + last,
+        cash(Math.round(val(living) * 100), "THB"),
+      );
+    if (estimate.median != null && estimate.samples)
+      out.append(
+        el(
+          "small",
+          "Сумма медиан по категориям без подписок. Сопоставимых периодов (" +
+            estimate.samples +
+            ").",
+        ),
+      );
+    if (!hasEstimate)
+      out.append(
+        el("p", "Недостаточно сопоставимых периодов. Введи сумму в сценарии."),
+      );
+    out.append(
+      el(
+        "p",
+        "Расчёт по остаткам на " +
+          r.start +
+          ". Баты включают оценку кошелька и наличных. Сверь их перед решением о покупке.",
+      ),
+    );
+    if (t.subscriptionReserve)
+      out.append(
+        el(
+          "small",
+          "Расчёт консервативный. Резерв на подписки в рублях может пересекаться с календарём. Проверь список в деталях.",
+        ),
+      );
+    if (r.openingDay)
+      out.append(
+        el(
+          "small",
+          "Все траты дня сверки вычтены. Если они уже вошли в остатки, разница до " +
+            cash(r.openingDay, "THB") +
+            ".",
+        ),
+      );
+    if (r.possible)
+      out.append(
+        el(
+          "small",
+          "Возможные совпадения с планом на " +
+            cash(r.possible, "THB") +
+            " учтены один раз. Проверь оплату.",
+        ),
+      );
+    if (r.transfers)
+      out.append(
+        el(
+          "small",
+          "Отдельно проверь переводы на " + cash(r.transfers, "THB") + ".",
+        ),
+      );
+    if (!w || r.pending)
+      out.append(
+        el(
+          "p",
+          !w
+            ? "Использован только семейный план."
+            : "В календаре есть платежи без даты, цены или с прошедшим сроком. Они требуют сверки.",
+        ),
+      );
   }
   c.oninput = draw;
   draw();
-  wrap.append(
+  for (const x of base.obligations)
+    line(details, x.date + " · " + x.name, cash(x.n, "THB"));
+  details.append(
     el(
-      "p",
-      "Баты включают оценку кошелька и последний известный остаток наличных. Проверь сумму. Изменения в этом блоке действуют только здесь.",
+      "small",
+      "Изменения действуют только в этом сценарии. Рублёвые платежи и расходы в батах показаны раздельно.",
+    ),
+  );
+}
+function sourcesView(s, j) {
+  const root = box(content, "Когда проверяли остатки");
+  for (const [name, date, note] of s.tactics.sourceDates || [])
+    line(root, name + " · " + note, date || "Уточнить").classList.add(
+      !date || date < j.AsOf ? "soon" : "normal",
+    );
+  root.append(
+    el(
+      "small",
+      "Журнал обновляется отдельно. Даты банков меняются после сверки. Неподтверждённые счета не прибавлены.",
     ),
   );
 }
@@ -267,8 +370,6 @@ function ownership() {
 }
 
 function overview(s, j) {
-  if (s.tactics) bridge(s, j.AsOf);
-
   const due = s.payments.reduce((n, p) => n + p[2], 0);
   const hero = box(
     content,
@@ -538,10 +639,10 @@ function strategy(s) {
       const variable = val(life) * 100 - s.tactics.rent - s.tactics.irregular;
       line(
         stats,
-        "После аренды и фонда нерегулярных расходов на 31 день",
+        "На месяц после аренды и фонда нерегулярных расходов",
         variable < 0
           ? "Лимит ниже фиксированных расходов"
-          : nf.format(Math.floor(variable / 3100)) + " ฿ в день",
+          : cash(variable, "THB"),
       );
       stats.append(
         el(
@@ -664,8 +765,12 @@ function review(s) {
   query.oninput = draw;
   draw();
 }
-getAnalytics()
-  .then(({ journal: j, snapshot: s, monitor: m }) => {
+Promise.all([
+  getAnalytics(),
+  offline ? null : getWindow("THB").catch(() => null),
+])
+  .then(([{ journal: j, snapshot: s, monitor: m }, w]) => {
+    const ui = { box, line, el, content, table };
     stamp.textContent =
       "Журнал на " +
       j.AsOf +
@@ -677,10 +782,14 @@ getAnalytics()
             [
               "Обзор",
               () => {
-                monitorView(j, s, m, { box, line, el, content, table });
-                overview(s, j);
+                if (s.tactics) bridge(s, j, w);
+                monitorView(j, s, m, ui);
+                if (s.tactics) sourcesView(s, j);
               },
             ],
+            ["Прогноз", () => renderForecast(j, s, ui)],
+            ["Календарь", () => renderCalendar(j, s, w, ui)],
+            ["Счета", () => overview(s, j)],
             ["Динамика", () => patterns(j)],
             ["План", () => strategy(s)],
             ["Покупки", ownership],

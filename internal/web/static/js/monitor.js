@@ -8,8 +8,13 @@ export function spending(j, s) {
       e.Date.startsWith(month) && e.Kind === "expense" && e.Currency === "THB",
   );
   const used = s.limits.map(() => 0);
-  let rentFound = false;
+  let rentFound = false,
+    transfers = 0;
   for (const e of rows) {
+    if (e.Category === "Переводы") {
+      transfers += e.Minor;
+      continue;
+    }
     let i = s.limits.findIndex((x) => x[2].includes(e.Category));
     if (!rentFound && e.Category === "Жильё" && e.Minor === t.rent) {
       i = 0;
@@ -30,6 +35,7 @@ export function spending(j, s) {
   const daily = Math.floor(Math.max(0, left) / (days - day + 1) / 100);
   return {
     total,
+    transfers,
     used,
     missingRent,
     reserved,
@@ -95,9 +101,16 @@ export function monitorView(j, s, m, { box, line, el, content, table }) {
           (v.rentFound ? " Аренда определена по сумме в категории жилья." : ""),
       ),
     );
+    if (v.transfers)
+      line(root, "Переводы отдельно от расходов", thb(v.transfers));
     const today = new Map();
     for (const e of j.Entries || []) {
-      if (e.Date === j.AsOf && e.Kind === "expense" && e.Currency === "THB")
+      if (
+        e.Category !== "Переводы" &&
+        e.Date === j.AsOf &&
+        e.Kind === "expense" &&
+        e.Currency === "THB"
+      )
         today.set(e.Category, (today.get(e.Category) || 0) + e.Minor);
     }
     line(
@@ -141,35 +154,7 @@ export function monitorView(j, s, m, { box, line, el, content, table }) {
     categories.append(
       el(
         "small",
-        "Нерегулярные расходы остаются в исходных категориях. Фонд показан как запас. Переводы и неполные записи могут влиять на итог.",
-      ),
-    );
-    const dates = box(content, "Сроки для проверки");
-    const next = new Date(j.AsOf + "T00:00:00Z");
-    next.setUTCDate(t.rentDay);
-    if (next.toISOString().slice(0, 10) < j.AsOf)
-      next.setUTCMonth(next.getUTCMonth() + 1);
-    const events = [
-      ...(s.events || []),
-      [next.toISOString().slice(0, 10), "Аренда", t.rent, "THB"],
-    ];
-    for (const [d, k, n, u] of events.sort((a, b) =>
-      a[0].localeCompare(b[0]),
-    )) {
-      const distance = Math.round(
-        (Date.parse(d) - Date.parse(j.AsOf)) / 86400000,
-      );
-      if (distance < -7) continue;
-      line(
-        dates,
-        d + " · " + k + (distance < 0 ? " · дата прошла" : ""),
-        n ? format.format(n / 100) + " " + u : "Уточнить",
-      ).classList.add(distance >= 0 && distance <= 3 ? "soon" : "normal");
-    }
-    dates.append(
-      el(
-        "small",
-        "Это календарь плана. Проверяй факт оплаты в банке. Срок сам по себе не означает просрочку.",
+        "Нерегулярные расходы остаются в исходных категориях. Фонд показан как запас. Переводы исключены. Неполные записи могут влиять на итог.",
       ),
     );
   }

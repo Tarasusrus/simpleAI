@@ -202,3 +202,51 @@ th {
     font-size: 13px;
   }
 }
+.hero details {
+  background: #204e43;
+  margin-bottom: 0;
+  padding: 14px;
+}
+.hero .controls {
+  margin-top: 12px;
+}
+.hero .line {
+  border-color: #ffffff30;
+}
+.soon {
+  color: #885810;
+}
+.line b {
+  white-space: normal;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+td:last-child {
+  white-space: normal;
+  min-width: 110px;
+}
+nav {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #f3f5f0;
+  padding: 6px 0;
+}
+@media (max-width: 620px) {
+  nav {
+    flex-wrap: nowrap;
+    overflow: auto;
+  }
+  nav button {
+    flex: none;
+  }
+}
+.priority {
+  background: #fff4dd;
+  border: 1px solid #ebd3a5;
+  color: #65441c;
+}
+.priority p {
+  font-weight: 650;
+  color: inherit;
+}
