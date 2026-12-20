@@ -146,3 +146,17 @@ async function load() {
 }
 
 load();
+
+const morePlan = document.querySelector('.more-plan');
+if (morePlan) {
+  document.addEventListener('click', (event) => {
+    if (!morePlan.contains(event.target)) morePlan.open = false;
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && morePlan.open) {
+      morePlan.open = false;
+      morePlan.querySelector('summary').focus();
+    }
+  });
+  window.addEventListener('pageshow', () => { morePlan.open = false; });
+}

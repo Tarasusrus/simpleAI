@@ -21,6 +21,9 @@ func TestAnalyticsAccess(t *testing.T) {
 	if do(s, "GET", url, goodToken).Code != 200 {
 		t.Fatal("live journal unavailable")
 	}
+	if res := do(s, "GET", "/analytics?section=forecast", ""); res.Code != 200 || !strings.Contains(res.Body.String(), "analytics.js") {
+		t.Fatal("missing secondary page")
+	}
 	f := t.TempDir() + "/data.json"
 	t.Setenv("PLAN_ANALYTICS_FILE", f)
 	if do(s, "GET", url, goodToken).Code != 500 {

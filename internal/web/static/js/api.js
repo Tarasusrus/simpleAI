@@ -96,3 +96,5 @@ export const getTransaction = (id) => call('GET', '/api/plan/transactions/' + en
 export const editTransaction = (id, body) => call('PATCH', '/api/plan/transactions/' + encodeURIComponent(id), body);
 export const deleteTransaction = (id, version) => call('DELETE', '/api/plan/transactions/' + encodeURIComponent(id)
   + '?version=' + encodeURIComponent(version));
+
+export const getAnalytics = () => call('GET', '/api/plan/analytics');
