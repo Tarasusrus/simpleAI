@@ -7,6 +7,18 @@ function card(cls, k, v, s) {
 
 const periodEnd = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', timeZone: 'UTC' });
 
+function fixedAdjustmentLine(adjustment, cur) {
+  const signed = (amount, currency) => (amount > 0 ? '+' : '') + money(amount, currency);
+  const exact = adjustment.rubMinor / 100;
+  const shown = signed(adjustment.amount, cur);
+  const native = signed(exact, 'RUB');
+  let amount = native;
+  if (cur !== 'RUB') amount = shown + ' (' + native + ')';
+  else if (adjustment.amount !== exact) amount = native + ' (в расчёте ' + shown + ')';
+  return h('div', { class: 'breakline' },
+    h('span', null, 'Фиксированная поправка баланса'), h('b', null, amount));
+}
+
 function explain(k, cur) {
   const entry = (label, amount, total = false) =>
     h('div', { class: total ? 'breakline total' : 'breakline' },
@@ -20,6 +32,7 @@ function explain(k, cur) {
     entry('Потрачено', -k.spent),
     entry('Резерв', -k.reserve),
     entry('Остатки лимитов', -k.limitHold),
+    k.fixedBalanceAdjustment ? fixedAdjustmentLine(k.fixedBalanceAdjustment, cur) : null,
     entry('Итого', k.canSpend, true));
 }
 
@@ -47,9 +60,10 @@ export function render(view, cur) {
     : (k.perDay != null && view.window)
       ? money(k.perDay, cur) + ' в день · ' + view.window.daysLeft + ' ' + plural(view.window.daysLeft, 'день', 'дня', 'дней')
       : (short ? (k.limitsExceedFree ? 'лимиты откладывают больше, чем было свободно' : 'платежи и траты больше поступлений') : ''));
-  if (current) {
+  if (current || k.fixedBalanceAdjustment) {
     main.append(explain(k, cur));
-  } else if (!closed) {
+  }
+  if (!current && !closed) {
     if (k.unplannedSpent > 0) main.append(h('div', { class: 's note' }, 'В том числе ' + money(k.unplannedSpent, cur) + ' потрачено вне плана'));
     if (limited && !short) main.append(h('div', { class: 's note' }, 'свободные деньги вне лимитов: можно тратить на что угодно'));
   }

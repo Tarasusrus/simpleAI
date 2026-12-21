@@ -100,6 +100,7 @@ func New(cfg Config, p Planner, logger *slog.Logger) (*Server, error) {
 		_, _ = w.Write([]byte("ok")) //nolint:errcheck // ответ на healthz
 	})
 	mux.Handle("GET /api/plan/window", s.auth(http.HandlerFunc(s.handleWindow)))
+	mux.Handle("PUT /api/plan/window/balance-adjustment", s.auth(http.HandlerFunc(s.handleWindowAdjustment)))
 	mux.Handle("GET /api/plan/categories", s.auth(http.HandlerFunc(s.handleCategories)))
 	mux.Handle("POST /api/plan/income", s.auth(http.HandlerFunc(s.handleAddIncome)))
 	mux.Handle("POST /api/plan/payment", s.auth(http.HandlerFunc(s.handleAddPayment)))

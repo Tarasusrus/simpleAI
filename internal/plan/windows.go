@@ -14,6 +14,7 @@ const windowDays = 14
 // открыло поступление и которое сохранится в день начала. Хранит только поступления: платежи по окнам раскладывает
 // Compute.
 type Window struct {
+	FixedBalanceRUBMinor int64 // signed opening adjustment, in kopecks
 	// ID — id сохранённого окна; пусто — окно расчётное.
 	ID      string
 	Start   Date
@@ -62,9 +63,10 @@ func (w Window) AnchorPlanned() bool {
 // StoredWindow — окно из базы. Deleted — владелец удалил окно: на его датах окно само больше не появляется,
 // а поступления этих дат попадают в соседние окна по дате, как обычный приход.
 type StoredWindow struct {
-	ID         string
-	Start, End Date
-	Deleted    bool
+	FixedBalanceRUBMinor int64
+	ID                   string
+	Start, End           Date
+	Deleted              bool
 	// FixedEnd — конец поставил владелец (ADR-022).
 	FixedEnd bool
 }
@@ -111,7 +113,7 @@ func buildWindows(incomes []Event, stored []StoredWindow, grow bool) []Window {
 	sort.SliceStable(active, func(i, j int) bool { return active[i].Start.Compare(active[j].Start) < 0 })
 	ws := make([]Window, 0, len(active))
 	for _, sw := range active {
-		w := Window{ID: sw.ID, Start: sw.Start, Length: DaysBetween(sw.Start, sw.End) + 1, FixedEnd: sw.FixedEnd}
+		w := Window{ID: sw.ID, Start: sw.Start, Length: DaysBetween(sw.Start, sw.End) + 1, FixedEnd: sw.FixedEnd, FixedBalanceRUBMinor: sw.FixedBalanceRUBMinor}
 		if n := len(ws); n > 0 && sw.Start.Compare(ws[n-1].End()) <= 0 {
 			prev := &ws[n-1]
 			// Окна пересекаются. Если следующее начинается в последние дни прежнего — это окно ранней зарплаты

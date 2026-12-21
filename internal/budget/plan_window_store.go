@@ -17,9 +17,10 @@ var ErrPlanWindowNotFound = errors.New("budget: окно плана не най�
 
 // PlanWindow — окно плана; даты — UTC-полночь.
 type PlanWindow struct {
-	ID         uuid.UUID
-	Start, End time.Time
-	Deleted    bool
+	FixedBalanceRUBMinor int64
+	ID                   uuid.UUID
+	Start, End           time.Time
+	Deleted              bool
 	// EndFixed — конец поставил владелец: окно само не растёт до следующего (ADR-022).
 	EndFixed bool
 }
@@ -73,8 +74,10 @@ func (s *Store) DeletePlanWindow(ctx context.Context, chatIDs []int64, id uuid.U
 // PlanWindows возвращает окна области, включая удалённые, по дате начала.
 func (s *Store) PlanWindows(ctx context.Context, chatIDs []int64) ([]PlanWindow, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, start_date, end_date, deleted, end_fixed FROM plan_window
-		WHERE chat_id = ANY($1) ORDER BY start_date, created_at, id`, chatIDs)
+		SELECT w.id, w.start_date, w.end_date, w.deleted, w.end_fixed, COALESCE(a.rub_minor, 0)
+		FROM plan_window w
+		LEFT JOIN plan_window_balance_adjustment a ON a.window_id = w.id
+		WHERE w.chat_id = ANY($1) ORDER BY w.start_date, w.created_at, w.id`, chatIDs)
 	if err != nil {
 		return nil, fmt.Errorf("plan windows: %w", err)
 	}
@@ -82,7 +85,7 @@ func (s *Store) PlanWindows(ctx context.Context, chatIDs []int64) ([]PlanWindow,
 	var out []PlanWindow
 	for rows.Next() {
 		var x PlanWindow
-		if err := rows.Scan(&x.ID, &x.Start, &x.End, &x.Deleted, &x.EndFixed); err != nil {
+		if err := rows.Scan(&x.ID, &x.Start, &x.End, &x.Deleted, &x.EndFixed, &x.FixedBalanceRUBMinor); err != nil {
 			return nil, fmt.Errorf("plan windows scan: %w", err)
 		}
 		out = append(out, x)

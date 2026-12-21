@@ -45,7 +45,8 @@ func newPlanService(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool) 
 		WithLimitWriter(planrepo.NewLimitWriter(store)).
 		WithCategoryHider(planrepo.NewCategoryHider(store)).
 		WithTxLister(planrepo.NewTxLister(store)).
-		WithWindowStore(planrepo.NewWindowStore(store))
+		WithWindowStore(planrepo.NewWindowStore(store)).
+		WithWindowAdjustmentStore(planrepo.NewWindowAdjustmentStore(store))
 	return svc, store, chats, true
 }
 
