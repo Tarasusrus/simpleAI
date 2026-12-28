@@ -53,9 +53,10 @@ type Service struct {
 	hider  CategoryHider // nil — скрытие категорий отключено (WithCategoryHider)
 	rules  RuleLister    // nil — список правил отключён (WithRuleLister)
 	// windows — хранение окон (WithWindowStore, ADR-021); nil — окна только считаются, правка отключена.
-	windows WindowStore
-	today   Clock
-	scope   Scope
+	windows     WindowStore
+	adjustments WindowAdjustmentStore
+	today       Clock
+	scope       Scope
 	// carryDebt — пользователь разрешил переносить минус прошлых окон. По умолчанию нет: дефицит
 	// прошлого окна не висит на новом (WithCarryDebt).
 	carryDebt bool
@@ -287,7 +288,7 @@ func checkInvariant(v View) error {
 	if v.State == StateNone || v.Window == nil {
 		return nil
 	}
-	want := v.Income.Received + v.Income.Expected + v.Carry - v.Payments - v.Spent - v.Reserve - v.LimitHold
+	want := v.Income.Received + v.Income.Expected + v.Carry + v.FixedBalanceAdjustment - v.Payments - v.Spent - v.Reserve - v.LimitHold
 	if v.CanSpend != want {
 		return fmt.Errorf("%w: canSpend=%d, по слагаемым %d", ErrInvariant, v.CanSpend, want)
 	}

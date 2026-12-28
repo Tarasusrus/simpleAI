@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"simpleAI/config"
+	"simpleAI/internal/analytics"
 	"simpleAI/internal/budget"
 	"simpleAI/internal/categories"
 	"simpleAI/internal/plan"
@@ -44,7 +45,8 @@ func newPlanService(cfg config.Config, logger *slog.Logger, pool *pgxpool.Pool) 
 		WithLimitWriter(planrepo.NewLimitWriter(store)).
 		WithCategoryHider(planrepo.NewCategoryHider(store)).
 		WithTxLister(planrepo.NewTxLister(store)).
-		WithWindowStore(planrepo.NewWindowStore(store))
+		WithWindowStore(planrepo.NewWindowStore(store)).
+		WithWindowAdjustmentStore(planrepo.NewWindowAdjustmentStore(store))
 	return svc, store, chats, true
 }
 
@@ -67,7 +69,11 @@ func runPlanWeb(ctx context.Context, cfg config.Config, logger *slog.Logger, poo
 		return
 	}
 	srv.WithLimits(svc, planrepo.NewLimitSuggester(store)).WithCategoryHider(svc).WithCategoryTransactions(svc).WithRuleViewer(svc).WithWindowEditor(svc).
-		WithTransactions(txedit.NewService(store, categories.NewStore(pool)))
+		WithTransactions(txedit.NewService(store, categories.NewStore(pool))).
+		WithDebtsSavings(store).WithDebtEditor(store)
+	monitorCtx, stopMonitor := context.WithCancel(ctx)
+	defer stopMonitor()
+	go analytics.Monitor(monitorCtx, txedit.NewService(store, nil), logger)
 	if err := srv.Run(ctx); err != nil {
 		logger.Error("plan web stopped", "err", err)
 	}

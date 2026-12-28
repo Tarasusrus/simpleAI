@@ -16,3 +16,8 @@ const (
 	ErrCodeLLMEmbedEmptyInput = "LLM_EMBED_EMPTY_INPUT"
 	ErrMsgLLMEmbedEmptyInput  = "no inputs for embedding"
 )
+
+// BudgetDebtPaymentCategory — sentinel-категория для платежей по долгам (ADR debt-payoff-planner).
+// Транзакции с этой категорией исключаются из forecast_expense (FR7.1), чтобы платёж по долгу
+// не задваивался со строкой долга в FreeCashflowThisMonth.
+const BudgetDebtPaymentCategory = "Платёж по долгу"

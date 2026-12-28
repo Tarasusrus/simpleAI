@@ -290,7 +290,12 @@ func (c calc) core() (View, error) {
 			return View{}, err
 		}
 	}
-	out := income + v.Carry - v.Payments - v.Spent - v.Reserve - v.LimitHold
+	v.FixedBalanceRUBMinor = c.w.FixedBalanceRUBMinor
+	v.FixedBalanceAdjustment, err = c.fixedBalanceAdjustment(c.w)
+	if err != nil {
+		return View{}, err
+	}
+	out := income + v.Carry + v.FixedBalanceAdjustment - v.Payments - v.Spent - v.Reserve - v.LimitHold
 	v.CanSpend = out
 	v.LimitsExceedFree = v.LimitHold > max(out+v.LimitHold, 0)
 	if out >= 0 && c.st.DaysLeft > 0 {
@@ -309,7 +314,7 @@ func (c calc) core() (View, error) {
 }
 
 // carry — остаток прошлых окон, переходящий в описываемое (ADR-023): по цепочке всех окон до него
-// carry(k) = carry(k−1) + пришло(k) − потрачено(k) − резерв(k); минус переносится только с разрешения (CarryDebt),
+// carry(k) = carry(k−1) + пришло(k) − потрачено(k) − резерв(k) + поправка(k); минус переносится только с разрешения (CarryDebt),
 // иначе дефицит окна обнуляется на его границе. Считается только по факту:
 // ожидаемое, но не пришедшее в остаток не входит, а неоплаченные разовые платежи и так переезжают в текущее окно как
 // просроченные — второй раз их не вычитаем. Резерв — от пришедшего: он отложен и не переносится. Траты в зазоре
@@ -350,8 +355,11 @@ func (c calc) carry() (int64, error) {
 			return 0, ErrOverflow
 		}
 		reserve := roundDivHalfAway(received*int64(c.in.ReservePct), 100)
-		var err error
-		for _, d := range []int64{received, -spent, -reserve} {
+		adjustment, err := c.fixedBalanceAdjustment(w)
+		if err != nil {
+			return 0, err
+		}
+		for _, d := range []int64{received, -spent, -reserve, adjustment} {
 			if total, err = addI64(total, d); err != nil {
 				return 0, err
 			}

@@ -1,6 +1,6 @@
 import { h } from './dom.js';
 import { initToken, getWindow, deleteItem, settleItem, reopenItem, skipItem, setRate, setPast, setAvg, moveItem, editItem,
-  resizeWindow, setWindowEnd, setWindowStart, deleteWindow } from './api.js';
+  resizeWindow, setWindowEnd, setWindowStart, deleteWindow, getDebtsSavings } from './api.js';
 import { blocks } from './blocks/index.js';
 
 initToken();
@@ -26,6 +26,10 @@ function drawCurrency() {
 try { setAvg(Number(sessionStorage.getItem('plan_avg')) || 0); } catch (e) { /* без хранилища — 90 дней */ }
 
 let lastView = null;
+// debtsSavingsItems — отдельный запрос (не часть view окна), подхватывается блоком
+// debtssavings.js через ctx.debtsSavings(). Эндпойнт может быть не включён на сервере
+// (404) — тогда карточка просто не рисуется, окно работает как раньше.
+let debtsSavingsItems = [];
 
 // ctx для блоков: show — показать свежий вид (ответ на команду), redraw — перерисовать
 // тот же, onDelete — убрать плановую запись, onSettle — «оплачено» / «пришло»,
@@ -42,6 +46,10 @@ const ctx = {
   onAvg: (days) => { setAvg(days); try { sessionStorage.setItem('plan_avg', String(days)); } catch (e) { /* не страшно */ } load(); },
   // reload — перечитать окно с сервера (например, после «Отменить», когда лимита уже нет).
   reload: () => load(),
+  debtsSavings: () => debtsSavingsItems,
+  // onDebtsChanged — после добавить/изменить/удалить долг: сервер уже вернул свежий
+  // список в ответе команды, просто подхватываем его и перерисовываем карточку.
+  onDebtsChanged: (items) => { debtsSavingsItems = items; ctx.redraw(); },
   // toast — короткое сообщение с необязательным действием; «Отменить» действует, пока тост на экране.
   toast: showToast,
   onShowPast: () => { setPast(true); load(); },
@@ -126,6 +134,11 @@ function draw(view) {
 async function load() {
   drawCurrency();
   try {
+    debtsSavingsItems = await getDebtsSavings();
+  } catch (e) {
+    debtsSavingsItems = []; // не включено на сервере (404) или сбой — окно всё равно должно открыться
+  }
+  try {
     draw(await getWindow(cur));
   } catch (e) {
     app.replaceChildren(h('div', { class: 'err' }, e.message || 'Не удалось загрузить план.'));
@@ -133,3 +146,17 @@ async function load() {
 }
 
 load();
+
+const morePlan = document.querySelector('.more-plan');
+if (morePlan) {
+  document.addEventListener('click', (event) => {
+    if (!morePlan.contains(event.target)) morePlan.open = false;
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && morePlan.open) {
+      morePlan.open = false;
+      morePlan.querySelector('summary').focus();
+    }
+  });
+  window.addEventListener('pageshow', () => { morePlan.open = false; });
+}

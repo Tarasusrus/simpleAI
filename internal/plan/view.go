@@ -14,7 +14,9 @@ type View struct {
 
 	Income IncomeSum
 	// Carry — остаток прошлых окон, перенесённый в это (ADR-023), знаковый: минус — перерасход прошлых окон.
-	Carry int64
+	Carry                  int64
+	FixedBalanceAdjustment int64 // signed amount in display currency
+	FixedBalanceRUBMinor   int64 // exact saved amount, independent of display currency
 	// CanSpend знаковое: отрицательное значение — недостача.
 	CanSpend, Payments, Spent, Reserve int64
 	// LimitHold — сумма остатков лимитов категорий: отложена и из CanSpend вычтена.

@@ -66,6 +66,10 @@ type Server struct {
 	ruleView RuleViewer
 	// windowEditor — правка длины окна (ADR-020); nil — маршруты отвечают 404.
 	windowEditor WindowEditor
+	// debtsSavings — карточка «Долги и сбережения» на главном экране; nil — маршрут отвечает 404.
+	debtsSavings DebtSavingsViewer
+	// debtEditor — добавить/изменить/удалить долг; nil — маршруты отвечают 404.
+	debtEditor DebtEditor
 }
 
 // New собирает сервер. Невалидный конфиг (в том числе слабый токен) — ошибка:
@@ -96,6 +100,7 @@ func New(cfg Config, p Planner, logger *slog.Logger) (*Server, error) {
 		_, _ = w.Write([]byte("ok")) //nolint:errcheck // ответ на healthz
 	})
 	mux.Handle("GET /api/plan/window", s.auth(http.HandlerFunc(s.handleWindow)))
+	mux.Handle("PUT /api/plan/window/balance-adjustment", s.auth(http.HandlerFunc(s.handleWindowAdjustment)))
 	mux.Handle("GET /api/plan/categories", s.auth(http.HandlerFunc(s.handleCategories)))
 	mux.Handle("POST /api/plan/income", s.auth(http.HandlerFunc(s.handleAddIncome)))
 	mux.Handle("POST /api/plan/payment", s.auth(http.HandlerFunc(s.handleAddPayment)))
@@ -109,8 +114,19 @@ func New(cfg Config, p Planner, logger *slog.Logger) (*Server, error) {
 	mux.Handle("PATCH /api/plan/item/{key}", s.auth(http.HandlerFunc(s.handleEdit)))
 	s.registerLimitRoutes(mux)
 	s.registerTxRoutes(mux)
+	mux.Handle("GET /api/plan/analytics", s.auth(http.HandlerFunc(s.handleAnalytics)))
+	for _, path := range []string{"GET /analytics", "GET /analytics.html"} {
+		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("section") == "" {
+				http.Redirect(w, r, "/", http.StatusFound)
+				return
+			}
+			http.ServeFileFS(w, r, sub, "analytics.html")
+		})
+	}
 	s.registerRuleRoutes(mux)
 	s.registerWindowRoutes(mux)
+	s.registerDebtsSavingsRoutes(mux)
 	files := http.FileServerFS(sub)
 	// Страница «Транзакции» (ADR-018): /transactions?focus=<id> отдаёт тот же HTML, фокус разбирает скрипт.
 	mux.HandleFunc("GET /transactions", func(w http.ResponseWriter, r *http.Request) {

@@ -33,7 +33,7 @@ func (r *Reader) readWindows(ctx context.Context, sc plan.Scope) ([]plan.StoredW
 	}
 	out := make([]plan.StoredWindow, 0, len(rows))
 	for _, x := range rows {
-		out = append(out, plan.StoredWindow{ID: x.ID.String(), Start: date(x.Start), End: date(x.End), Deleted: x.Deleted, FixedEnd: x.EndFixed})
+		out = append(out, plan.StoredWindow{ID: x.ID.String(), Start: date(x.Start), End: date(x.End), Deleted: x.Deleted, FixedEnd: x.EndFixed, FixedBalanceRUBMinor: x.FixedBalanceRUBMinor})
 	}
 	return out, nil
 }

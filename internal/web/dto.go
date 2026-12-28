@@ -73,14 +73,20 @@ type WindowDTO struct {
 	Ongoing bool `json:"ongoing"`
 }
 
+type FixedBalanceAdjustmentDTO struct {
+	Amount   int64 `json:"amount"`   // rounded value in the displayed currency
+	RUBMinor int64 `json:"rubMinor"` // exact signed value in kopecks
+}
+
 type KPIDTO struct {
-	CanSpend        int64   `json:"canSpend"`
-	PerDay          *int64  `json:"perDay"`
-	Payments        int64   `json:"payments"`
-	Spent           int64   `json:"spent"`
-	SpentBefore     int64   `json:"spentBefore"`
-	SpentBeforeFrom *string `json:"spentBeforeFrom"`
-	Reserve         int64   `json:"reserve"`
+	FixedBalanceAdjustment *FixedBalanceAdjustmentDTO `json:"fixedBalanceAdjustment,omitempty"`
+	CanSpend               int64                      `json:"canSpend"`
+	PerDay                 *int64                     `json:"perDay"`
+	Payments               int64                      `json:"payments"`
+	Spent                  int64                      `json:"spent"`
+	SpentBefore            int64                      `json:"spentBefore"`
+	SpentBeforeFrom        *string                    `json:"spentBeforeFrom"`
+	Reserve                int64                      `json:"reserve"`
 	// Carry — остаток прошлых окон, перенесённый в это (ADR-023), знаковый; уже учтён в canSpend.
 	Carry          int64 `json:"carry"`
 	Received       int64 `json:"received"`
@@ -183,6 +189,11 @@ func toWindowView(res plan.Result, cur plan.Currency) WindowView {
 		Limits:     limitDTOs(v.Limits),
 		Unplanned:  unplannedDTOs(v.Unplanned),
 		Hidden:     unplannedDTOs(v.Hidden),
+	}
+	if v.FixedBalanceRUBMinor != 0 {
+		out.KPI.FixedBalanceAdjustment = &FixedBalanceAdjustmentDTO{
+			Amount: v.FixedBalanceAdjustment, RUBMinor: v.FixedBalanceRUBMinor,
+		}
 	}
 	if v.Window != nil {
 		out.Window = &WindowDTO{
