@@ -1,0 +1,6 @@
+[Service]
+Environment="MCP_PUBLIC_ENABLED=true"
+Environment="MCP_PUBLIC_URL=https://mcp.example.ts.net"
+Environment="MCP_PUBLIC_ADDR=127.0.0.1:8091"
+Environment="MCP_PUBLIC_DIR=/home/deploy/simpleAI/data/mcp-public"
+Environment="MCP_PUBLIC_REDIRECT_URIS="

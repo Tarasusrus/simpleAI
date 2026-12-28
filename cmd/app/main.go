@@ -110,6 +110,14 @@ func main() {
 		}
 	}()
 
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if err := runMCPPublic(ctx, logger, registry); err != nil {
+			logger.Error("public MCP stopped", "err", err)
+		}
+	}()
+
 	// --- Экран плана окна (выключен по умолчанию: PLAN_WEB_ENABLED) ---
 	wg.Add(1)
 	go func() {

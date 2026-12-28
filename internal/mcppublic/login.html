@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Вход в simpleAI</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 24px 16px; color: #172322; background: #edf4f2; font: 16px/1.5 system-ui, sans-serif; }
+    main { max-width: 28rem; margin: 5vh auto; padding: 24px; background: white; border-radius: 14px; overflow-wrap: anywhere; }
+    h1 { font-size: 1.6rem; margin: 0 0 12px; }
+    label { display: block; margin-top: 16px; }
+    input, button { width: 100%; padding: 12px; border: 1px solid #576d69; border-radius: 8px; font: inherit; }
+    input { margin-top: 4px; }
+    button { margin-top: 20px; color: white; background: #14584c; font-weight: 600; cursor: pointer; }
+    .error { padding: 10px; background: #fff0ed; color: #852918; border-radius: 8px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Вход в simpleAI</h1>
+    {{if .Receiver}}<p>После входа общий бюджет simpleAI будет доступен через <strong>{{.Receiver}}</strong>.</p>{{end}}
+    {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+    {{if .Receiver}}
+    <form method="post" action="/authorize">
+      {{range .Fields}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}
+      <label for="login">Логин</label>
+      <input id="login" name="login" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32" required>
+      <label for="password">Пароль simpleAI</label>
+      <input type="password" id="password" name="password" autocomplete="current-password" maxlength="256" required>
+      <button type="submit">Войти</button>
+    </form>
+    {{end}}
+  </main>
+</body>
+</html>
