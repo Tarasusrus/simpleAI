@@ -457,7 +457,7 @@ func monthsUntil(deadline time.Time) int {
 func (s *BudgetSkill) summaryL1(ctx context.Context, curr *budget.Summary, p budget.Period, rates map[string]float64, period string) (string, [][]core.Button) {
 	chatID, ok := ctx.Value(agent.ChatIDKey{}).(int64)
 	if !ok {
-		chatID = 0
+		chatID = 0 // без чата pendingOrUnavailable вернёт «недоступен»
 	}
 	return formatSummaryL1(curr, s.pendingOrUnavailable(ctx, chatID, p, rates), rates, period)
 }
