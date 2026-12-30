@@ -524,3 +524,70 @@ func TestService_LongOngoingWindowKeepsEarlyTerms(t *testing.T) {
 		t.Fatalf("платежи окна %d, ждали 300 (сроки с начала окна)", res.View.Payments)
 	}
 }
+
+func TestService_DecemberSalaryKeepsAdjustmentInOldWindow(t *testing.T) {
+	ctx := context.Background()
+	oldStart := d(2026, 12, 19)
+	newStart := d(2026, 12, 29)
+	newEnd := d(2027, 1, 20)
+	s, m := wsvc2(d(2026, 12, 30), salary("old", oldStart), salary("new", newStart))
+	m.r.snap.Windows = []StoredWindow{
+		{ID: "old", Start: oldStart, End: d(2027, 1, 1), FixedBalanceRUBMinor: 5025},
+	}
+
+	view, err := s.View(ctx, CurRUB)
+	if err != nil || view.View.Window == nil || view.View.Window.Start != newStart ||
+		view.View.Income.Received != 1000 || view.View.FixedBalanceRUBMinor != 0 {
+		t.Fatalf("new window: %+v, %v", view, err)
+	}
+	if got := m.r.snap.Windows; len(got) != 2 || got[0].ID != "old" ||
+		got[0].End != d(2026, 12, 28) || got[0].FixedBalanceRUBMinor != 5025 ||
+		got[1].ID == "old" || got[1].FixedBalanceRUBMinor != 0 {
+		t.Fatalf("stored windows: %+v", got)
+	}
+	frame, err := s.SetWindowEnd(ctx, newEnd)
+	if err != nil || frame.Start != newStart || frame.End != newEnd || frame.Days != 23 || !frame.Adjusted {
+		t.Fatalf("manual end: %+v, %v", frame, err)
+	}
+	windows := BuildGrowingWindows(m.r.snap.Incomes, m.r.snap.Windows...)
+	got := mustCompute(t, in(windows, []Event{
+		payPlanned("planned:end", "last day", 10000, CurRUB, newEnd, ""),
+		payPlanned("planned:later", "next day", 20000, CurRUB, newEnd.AddDays(1), ""),
+	}, CurRUB, r25, d(2026, 12, 30), 0))
+	if got.Payments != 100 || got.Income.Received != 1000 || got.FixedBalanceRUBMinor != 0 {
+		t.Fatalf("inclusive calculation: %+v", got)
+	}
+}
+
+func TestService_SetWindowStartCannotReassignOpeningIncome(t *testing.T) {
+	old := d(2026, 12, 19)
+	next := d(2026, 12, 29)
+	end := d(2027, 1, 20)
+	cases := []struct {
+		name       string
+		adjustment int64
+		ordinary   bool
+		expected   bool
+	}{
+		{name: "adjustment with ordinary income", adjustment: 5025, ordinary: true},
+		{name: "another salary without adjustment"},
+		{name: "expected salary without adjustment", expected: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			second := salary("new", next)
+			if c.expected {
+				second = expected("new", next)
+			}
+			second.JoinsWindow = c.ordinary
+			s, m := wsvc2(d(2026, 12, 30), salary("old", old), second)
+			m.r.snap.Windows = []StoredWindow{
+				{ID: "old", Start: old, End: end, FixedEnd: true, FixedBalanceRUBMinor: c.adjustment},
+			}
+			_, err := s.SetWindowStart(context.Background(), next)
+			if !errors.Is(err, ErrWindowWouldMoveIncome) || len(m.updates) != 0 || len(m.creates) != 0 {
+				t.Fatalf("shift: %v, updates: %+v, creates: %+v", err, m.updates, m.creates)
+			}
+		})
+	}
+}

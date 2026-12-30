@@ -32,3 +32,5 @@ var (
 	ErrWindowOverlap       = errors.New("plan: окно пересекается с другим окном")
 	ErrLastWindow          = errors.New("plan: единственное окно удалить нельзя")
 )
+
+var ErrWindowWouldMoveIncome = errors.New("plan: сдвиг начала оставляет открывающую зарплату за пределами окна")

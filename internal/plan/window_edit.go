@@ -164,6 +164,9 @@ func (s *Service) editWindow(ctx context.Context, bounds func(Window) (start, en
 	if err := ld.checkBounds(w, start, end, fixed); err != nil {
 		return WindowFrame{}, err
 	}
+	if displacesOpeningIncome(w, start, end) {
+		return WindowFrame{}, ErrWindowWouldMoveIncome
+	}
 	// Расчётное окно сохраняется и сразу получает новые даты. Правка идёт отдельной записью даже после создания:
 	// если окно с тем же началом успели сохранить параллельно (экран и бот), создание вернёт его id, и правка не
 	// потеряется.
@@ -181,6 +184,23 @@ func (s *Service) editWindow(ctx context.Context, bounds func(Window) (start, en
 		return WindowFrame{}, err
 	}
 	return ld.frameOf(start)
+}
+
+// displacesOpeningIncome blocks replacing the income that opened an existing
+// period with another salary, and keeps a reconciled adjustment with its period.
+func displacesOpeningIncome(w Window, start, end Date) bool {
+	if start.Compare(w.Start) <= 0 {
+		return false
+	}
+	var leaves, stays bool
+	for _, income := range w.Incomes {
+		if income.JoinsWindow || income.Date == nil {
+			continue
+		}
+		leaves = leaves || (income.State == StateDone && income.Date.Compare(w.Start) >= 0 && income.Date.Compare(start) < 0)
+		stays = stays || (income.Date.Compare(start) >= 0 && income.Date.Compare(end) <= 0)
+	}
+	return leaves && (stays || w.FixedBalanceRUBMinor != 0)
 }
 
 // checkBounds — правила дат окна: длина 1..62 дня; конец не раньше сегодня (иначе окно пропало бы с экрана,

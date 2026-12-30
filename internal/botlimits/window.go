@@ -39,7 +39,8 @@ var (
 	// ErrWindowOverlap — новые даты залезают на соседнее окно.
 	ErrWindowOverlap = errors.New("botlimits: окно пересекается с соседним")
 	// ErrLastWindow — единственное окно удалить нельзя.
-	ErrLastWindow = errors.New("botlimits: единственное окно удалить нельзя")
+	ErrWindowWouldMoveIncome = errors.New("botlimits: сдвиг начала переносит открывающую зарплату")
+	ErrLastWindow            = errors.New("botlimits: единственное окно удалить нельзя")
 )
 
 // WindowEditor читает и правит окно плана для чата. ok=false — чат вне области плана.
@@ -97,6 +98,8 @@ func (p *Plan) window(chatID int64, run func(*plan.Service) (plan.WindowFrame, e
 		return Window{}, true, fmt.Errorf("%w: %w", ErrWindowEndPast, err)
 	case errors.Is(err, plan.ErrWindowOverlap):
 		return Window{}, true, fmt.Errorf("%w: %w", ErrWindowOverlap, err)
+	case errors.Is(err, plan.ErrWindowWouldMoveIncome):
+		return Window{}, true, fmt.Errorf("%w: %w", ErrWindowWouldMoveIncome, err)
 	case errors.Is(err, plan.ErrLastWindow):
 		return Window{}, true, fmt.Errorf("%w: %w", ErrLastWindow, err)
 	case err != nil:

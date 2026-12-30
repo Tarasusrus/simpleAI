@@ -2,7 +2,7 @@ package plan
 
 import "sort"
 
-// earlyCloseDays — за сколько последних дней окна пришедшая зарплата закрывает его и открывает новое (ADR-023):
+// earlyCloseDays — за сколько дней до конца окна включительно пришедшая зарплата открывает новое окно (ADR-023):
 // выплата, выпавшая на выходные, приходит в пятницу, и это уже следующий период, а не прибавка к текущему.
 const earlyCloseDays = 3
 
@@ -119,7 +119,7 @@ func buildWindows(incomes []Event, stored []StoredWindow, grow bool) []Window {
 			// Окна пересекаются. Если следующее начинается в последние дни прежнего — это окно ранней зарплаты
 			// (ADR-023), а прежнее не успели переписать: оно заканчивается накануне. Иначе (окна разных чатов области,
 			// конец владельца) остаётся раннее, расчёт не падает.
-			early := sw.Start.Compare(prev.Start) > 0 && DaysBetween(sw.Start, prev.BaseEnd()) < earlyCloseDays
+			early := sw.Start.Compare(prev.Start) > 0 && DaysBetween(sw.Start, prev.BaseEnd()) <= earlyCloseDays
 			if !grow || prev.FixedEnd || !early {
 				continue
 			}
@@ -221,13 +221,13 @@ func ExtendLast(ws []Window, today Date) {
 	}
 }
 
-// closesEarly — пришедшая зарплата в последние earlyCloseDays дней последнего окна закрывает его (ADR-023): выплата
+// closesEarly — пришедшая зарплата не более чем за earlyCloseDays дней до конца последнего окна закрывает его (ADR-023): выплата
 // раньше срока из-за выходных. Ожидаемая зарплата окно не режет — деньги могут и не прийти. Не трогаем окно с концом
 // владельца и не режем окно в день его собственного начала.
 func closesEarly(ws []Window, i int, e Event) bool {
 	w, d := ws[i], *e.Date
 	return e.State == StateDone && i == len(ws)-1 && !w.FixedEnd && d.Compare(w.Start) > 0 &&
-		DaysBetween(d, w.BaseEnd()) < earlyCloseDays
+		DaysBetween(d, w.BaseEnd()) <= earlyCloseDays
 }
 
 func inAny(ws []Window, d Date) bool {

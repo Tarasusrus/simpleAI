@@ -102,7 +102,7 @@ func TestBuildGrowingWindows_EarlySalaryClosesWindow(t *testing.T) {
 	if len(ws) != 2 || ws[0].End() != d(2026, 10, 11) || ws[1].Start != d(2026, 10, 12) {
 		t.Fatalf("окна: %+v", ws)
 	}
-	mid := BuildGrowingWindows([]Event{a, inc("b", d(2026, 10, 11), StateDone, 1)})
+	mid := BuildGrowingWindows([]Event{a, inc("b", d(2026, 10, 10), StateDone, 1)})
 	if len(mid) != 1 || len(mid[0].Incomes) != 2 {
 		t.Fatalf("зарплата раньше последних 3 дней — в текущее окно: %+v", mid)
 	}

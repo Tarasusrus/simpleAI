@@ -352,6 +352,8 @@ func (s *Server) writeCommandError(w http.ResponseWriter, err error) {
 		plan.ErrWindowEndPast:       "Конец окна не может быть раньше сегодня.",
 		plan.ErrWindowOverlap:       "Окна не могут пересекаться: сначала поправь соседнее окно.",
 		plan.ErrLastWindow:          "Единственное окно удалить нельзя: поправь его даты.",
+
+		plan.ErrWindowWouldMoveIncome: "Начало оставит зарплату за пределами её периода. Для следующей зарплаты нужно отдельное окно.",
 	}
 	for target, msg := range bad {
 		if errors.Is(err, target) {

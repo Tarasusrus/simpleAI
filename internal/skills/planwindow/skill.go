@@ -118,6 +118,8 @@ func (s *Skill) Run(ctx context.Context, raw string) (string, error) {
 		return "Открытого окна нет: сначала нужно поступление (зарплата или аванс).", nil
 	case errors.Is(err, errBadEnd):
 		return "Не понял дату. Напиши, например, «окно до 25.10» или «окно с 3.10».", nil
+	case errors.Is(err, botlimits.ErrWindowWouldMoveIncome):
+		return "Начало оставит зарплату за пределами её периода. Для следующей зарплаты нужно отдельное окно.", nil
 	case errors.Is(err, botlimits.ErrWindowOverlap):
 		return "Так окна пересекутся: сначала поправь соседнее окно.", nil
 	case errors.Is(err, botlimits.ErrLastWindow):
